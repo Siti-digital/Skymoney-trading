@@ -135,3 +135,14 @@ def test_a_key_that_was_not_deleted_is_reported(monkeypatch, stuck):
     assert out["ok"] is (not stuck)
     assert vault.get("kite_api_secret") is None
     assert bool(ring.kept) is stuck
+
+
+def test_the_page_never_needs_eval():
+    from pathlib import Path
+
+    import skymoney
+    root = Path(skymoney.__file__).parent
+    text = "".join((root / "ui" / f).read_text("utf-8") for f in ("app.js", "charts.js", "index.html"))
+    assert "eval(" not in text and "innerHTML" not in text and "unsafe-" not in text
+    app = (root / "app.py").read_text("utf-8")
+    assert "unsafe-" not in app and "window.evaluate_js = lambda" in app

@@ -2,7 +2,7 @@
 # Skymoney for Linux, in one file.
 #   chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh
 #   ./Skymoney-linux.sh --add-to-menu    also adds it to the applications menu
-# The first run downloads its Python packages (about 200 MB) into its own folder.
+# The first run downloads its Python packages (about 300 MB) into its own folder.
 # Every download is checked against a checksum stored in this file.
 set -euo pipefail
 umask 077
@@ -49,9 +49,14 @@ if [ ! -f "$VENV/.ready" ]; then
   touch "$VENV/.ready"
 fi
 
-if ! ERR="$("$VENV/bin/python" -I -c 'from PyQt6 import QtWebEngineWidgets' 2>&1)"; then
-  say "a system library for the window is missing: ${ERR##*ImportError: }" >&2
-  fail "on Ubuntu or Debian: sudo apt install libnss3 libasound2t64 libxcb-cursor0 libxkbcommon-x11-0 libegl1 libxkbfile1 libxcomposite1 libxdamage1 libxrandr2 libxtst6"
+# Qt needs some system libraries that pip cannot supply. Name any that are missing.
+QT="$(echo "$VENV"/lib/python3*/site-packages/PyQt6/Qt6)"
+MISSING="$(ldd "$QT/plugins/platforms/libqxcb.so" "$QT/lib/libQt6WebEngineCore.so.6" "$QT/libexec/QtWebEngineProcess" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ' || true)"
+if [ -n "$MISSING" ]; then
+  say "these system libraries are missing: $MISSING" >&2
+  fail "on Ubuntu 24.04 or newer, run this once, then start Skymoney again:
+  sudo apt update && sudo apt install libnss3 libnspr4 libasound2t64 libegl1 libgl1 libdbus-1-3 libfontconfig1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libxkbfile1 libxcomposite1 libxdamage1 libxrandr2 libxtst6
+(On Debian 12 or Ubuntu 22.04, write libasound2 instead of libasound2t64.)"
 fi
 if command -v flock >/dev/null; then exec 9>&-; fi
 

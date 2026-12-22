@@ -9,7 +9,7 @@ Personal use only. It is a decision aid, not investment advice, and it can lose 
 | System | How |
 |---|---|
 | Windows | Run `dist\Skymoney.exe` |
-| Linux (x86-64) | `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads its packages once. Add `--add-to-menu` for a menu entry. |
+| Linux (x86-64) | `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads about 300 MB once. If system libraries are missing, it prints the one `apt` command to run. Add `--add-to-menu` for a menu entry. |
 | From source | `D:/ai-env/Scripts/python.exe -m skymoney` |
 
 For AI reviews, keep Ollama running with the model chosen in Settings (default `qwen3.5:4b`). Everything else works without it.
