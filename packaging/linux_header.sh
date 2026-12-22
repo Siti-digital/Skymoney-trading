@@ -41,10 +41,10 @@ if [ ! -f "$APP/.ready" ]; then
 fi
 
 if [ ! -f "$VENV/.ready" ]; then
-  say "first run: downloading packages. This happens once."
+  say "first run: downloading packages. This happens once and can take several minutes."
   rm -rf "$VENV"
   "$PY" -I -m venv "$VENV"
-  "$VENV/bin/python" -I -m pip install --quiet --disable-pip-version-check --require-hashes -r "$APP/requirements.lock" \
+  "$VENV/bin/python" -I -m pip install --disable-pip-version-check --require-hashes -r "$APP/requirements.lock" \
     || fail "the packages could not be installed. Check the internet connection and run this again."
   touch "$VENV/.ready"
 fi
