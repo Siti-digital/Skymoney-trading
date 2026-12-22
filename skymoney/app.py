@@ -48,6 +48,24 @@ def single_instance():
     return f
 
 
+# pywebview's own version of this builds each function from text.
+CREATE_API = """
+window.pywebview._createApi = list => list.forEach(({ func }) => {
+  const pv = window.pywebview; let n = 0; pv._returnValuesCallbacks[func] = {};
+  pv.api[func] = (...args) => new Promise((resolve, reject) => { const id = String(++n); pv._checkValue(func, resolve, reject, id); pv._jsApiCallback(func, args, id); });
+});
+"""
+
+
+def without_eval(window) -> None:
+    """pywebview builds the bridge and returns results by running text as code.
+    The content policy blocks that on Linux. These replacements do the same
+    jobs without it, so the policy can stay strict on every system."""
+    run = window.run_js
+    window.run_js = lambda script: run(script + CREATE_API if "_createApi: function" in script else script)
+    window.evaluate_js = lambda script, callback=None: window.run_js(script)
+
+
 def main() -> int:
     if sys.stdout is None:  # windowed .exe has no console
         sys.stdout = sys.stderr = open(os.devnull, "w")
@@ -65,9 +83,7 @@ def main() -> int:
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
     api = Api()
     window = webview.create_window(APP_NAME, html=page(), js_api=api, width=1480, height=900, min_size=(1100, 680), background_color="#0b0d0d")
-    # pywebview hands results to the page through eval(), which the content policy
-    # blocks on Linux. Its run_js does the same job without eval.
-    window.evaluate_js = lambda script, callback=None: window.run_js(script)
+    without_eval(window)
     window.events.closed += api._close
     if "--self-test" in sys.argv:
         from .selftest import attach

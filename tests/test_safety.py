@@ -145,4 +145,14 @@ def test_the_page_never_needs_eval():
     text = "".join((root / "ui" / f).read_text("utf-8") for f in ("app.js", "charts.js", "index.html"))
     assert "eval(" not in text and "innerHTML" not in text and "unsafe-" not in text
     app = (root / "app.py").read_text("utf-8")
-    assert "unsafe-" not in app and "window.evaluate_js = lambda" in app
+    assert "unsafe-" not in app and "without_eval(window)" in app
+
+
+def test_the_window_library_still_matches_our_replacement():
+    """If an update renames these parts, the bridge fix would silently stop working."""
+    from pathlib import Path
+
+    webview = pytest.importorskip("webview")
+    api = (Path(webview.__file__).parent / "js" / "api.js").read_text("utf-8")
+    for part in ("_createApi: function", "_returnValuesCallbacks", "_checkValue: function (funcName, resolve, reject, id)", "_jsApiCallback: function (funcName, params, id)"):
+        assert part in api

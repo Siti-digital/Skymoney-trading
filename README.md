@@ -63,7 +63,7 @@ Simply holding beat the engine in both. All these figures are flattering, becaus
 
 ## Security
 
-- Keys are kept in the system's password store (Windows Credential Manager or the Linux keyring), never in files or logs.
+- Keys are kept in the system's password store (Windows Credential Manager or the Linux keyring), never in files or logs. On a Linux system without a keyring, they are forgotten when Skymoney closes.
 - No local web server. During Zerodha sign-in only, a listener on this computer accepts one reply and closes.
 - Skymoney's own requests go only to a fixed list of market and broker addresses, over HTTPS. Yahoo prices and accounts come through the `yfinance` library, and Ollama is reached on this computer only.
 - Order confirmations work once and expire after 60 seconds.
