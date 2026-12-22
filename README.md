@@ -1,0 +1,88 @@
+# Skymoney
+
+A personal desktop trading engine for Indian markets. It reads company accounts first, then prices, and gives a buy, hold and sell vote for each stock with an entry, target, stop loss and expected holding time. A local AI model (Ollama) reviews each case. Nothing runs in the cloud.
+
+Personal use only. It is a decision aid, not investment advice, and it can lose money.
+
+## Start
+
+| System | How |
+|---|---|
+| Windows | Run `dist\Skymoney.exe` |
+| Linux (x86-64) | `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads its packages once. Add `--add-to-menu` for a menu entry. |
+| From source | `D:/ai-env/Scripts/python.exe -m skymoney` |
+
+For AI reviews, keep Ollama running with the model chosen in Settings (default `qwen3.5:4b`). Everything else works without it.
+
+## The two modes
+
+The switch is at the top right. Skymoney always starts in TEST.
+
+- **TEST** trades with pretend money, ₹10,00,000 by default. Change the amount in Settings. Orders fill only during market hours, with Zerodha's charges and slippage taken off.
+- **POWER** uses your real Zerodha account. Every order needs your confirmation. Settings hold limits on order size, orders per day and daily loss, and there is a halt button.
+
+## Prices
+
+Choose the source in Settings and switch whenever you like.
+
+| Source | Cost | Notes |
+|---|---|---|
+| Public | Free | About 15 minutes late. Works without an account. |
+| Upstox | Free | Live. Needs an Upstox account and an **Analytics Token** (read-only, lasts one year) from [Upstox developer apps](https://account.upstox.com/developer/apps), Analytics tab. |
+| Kite Connect | ₹500 a month | Live. Turn it on in Settings after subscribing at [Kite developers](https://developers.kite.trade/apps). |
+
+## Connecting Zerodha for POWER mode
+
+1. Create a **Personal** app (free) at [Kite developers](https://developers.kite.trade/apps).
+2. Set its redirect URL to `http://127.0.0.1:5010/kite`.
+3. Register your static IP address there. Zerodha rejects API orders from any other address. Funds and holdings can be read without it.
+4. Paste the API key and secret into Settings, then sign in. Zerodha ends the session every day, so you sign in once each trading day.
+
+Mutual funds and bonds are ranked for research. Mutual fund orders are placed in Coin, not here.
+
+## How it decides
+
+1. **Company accounts** (profitability, growth, debt, cash, valuation) give Strong, Average or Weak.
+2. **Style.** Strong companies suit holding for months or years. Weak ones that trade heavily and move a lot suit short trades of days to a few weeks. Weak and thinly traded ones are avoided.
+3. **Twenty price strategies** vote. Each one's weight comes from how well it has ranked the stocks in that section so far, using only results known at the time.
+4. **Plan.** Target and stop come from support, resistance and simulated price paths. Position size follows the risk per trade in Settings.
+5. **AI review** explains the case, can move the vote by at most five points, and can pick between stop and target levels already calculated. It cannot invent a price or place an order.
+
+A "90% buy" vote means the strategies agree. It does **not** mean a 90% chance of profit.
+
+## What the backtests showed
+
+Four years, after charges and slippage:
+
+| Section | Engine per year | Holding the same stocks equally | Engine's worst fall |
+|---|---|---|---|
+| Large cap | 12.4% (NIFTY: 9.4%) | 21.2% | -23.4% |
+| Small cap | 33.6% | 38.4% | -28.9% |
+
+Simply holding beat the engine in both. All these figures are flattering, because the test uses today's index members, which leaves out companies that failed or dropped out. Strong buy votes made money about 50 to 54% of the time over 10 days. Use TEST mode for a good while before risking real money.
+
+## Security
+
+- Keys are kept in the system's password store (Windows Credential Manager or the Linux keyring), never in files or logs.
+- No local web server. During Zerodha sign-in only, a listener on this computer accepts one reply and closes.
+- Skymoney's own requests go only to a fixed list of market and broker addresses, over HTTPS. Yahoo prices and accounts come through the `yfinance` library, and Ollama is reached on this computer only.
+- Order confirmations work once and expire after 60 seconds.
+- The Linux file installs only packages that match stored checksums.
+
+## Development
+
+```powershell
+D:/ai-env/Scripts/python.exe -m pip install -r requirements.txt -r requirements-dev.txt
+D:/ai-env/Scripts/python.exe -m pytest -q
+D:/ai-env/Scripts/python.exe -m PyInstaller packaging/skymoney.spec --noconfirm
+D:/ai-env/Scripts/python.exe tools/build_linux.py
+D:/ai-env/Scripts/python.exe -m pip_audit --disable-pip --require-hashes -r packaging/requirements.lock
+```
+
+After changing `requirements.txt`, refresh the lock:
+
+```powershell
+D:/ai-env/Scripts/python.exe -m uv pip compile requirements.txt --generate-hashes --universal --python-version 3.11.5 --no-header -o packaging/requirements.lock
+```
+
+`Skymoney.exe --self-test` opens the window, checks it, and writes `selftest.json` to the data folder (`~/.skymoney`, or `SKYMONEY_HOME` if set).

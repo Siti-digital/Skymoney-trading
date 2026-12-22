@@ -1,0 +1,1 @@
+{"version":"0.0.1","configurations":[{"name":"skymoney-dev","runtimeExecutable":"D:/ai-env/Scripts/python.exe","runtimeArgs":["tools/devserver.py","8765"],"port":8765}]}

@@ -1,0 +1,97 @@
+"""User settings: plain numbers and choices, each with a hard valid range."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+
+from .paths import data_dir
+
+# name: (default, low, high) for numbers, (default, choices) for options, (default,) for switches
+SPEC: dict[str, tuple] = {
+    "feed": ("public", ("public", "upstox", "kite")),
+    "test_capital": (1_000_000.0, 10_000.0, 1_000_000_000.0),
+    "risk_per_trade_pct": (1.0, 0.1, 5.0),
+    "max_position_pct": (15.0, 1.0, 100.0),
+    "max_open_positions": (10, 1, 50),
+    "penny_price": (20.0, 1.0, 100.0),
+    "new_listing_days": (365, 30, 1095),
+    "slippage_bps": (10.0, 0.0, 200.0),
+    "min_buy_pct": (65, 50, 95),
+    "ai_enabled": (True,),
+    "ai_model": ("qwen3.5:4b", None),
+    "ai_auto_top": (5, 0, 20),
+    "power_max_order": (25_000.0, 100.0, 10_000_000.0),
+    "power_max_daily_orders": (10, 1, 200),
+    "power_max_daily_loss": (5_000.0, 100.0, 10_000_000.0),
+    "kite_callback_port": (5010, 1024, 65535),
+}
+
+_lock = threading.RLock()
+_cache: dict | None = None
+
+
+def _file():
+    return data_dir() / "settings.json"
+
+
+def clean(name: str, value):
+    if name not in SPEC:
+        raise ValueError(f"Unknown setting: {name}")
+    spec = SPEC[name]
+    default = spec[0]
+    if isinstance(default, bool):
+        if not isinstance(value, bool):
+            raise ValueError(f"{name} must be on or off")
+        return value
+    if isinstance(default, str):
+        value = str(value).strip()
+        choices = spec[1]
+        if choices is not None and value not in choices:
+            raise ValueError(f"{name} must be one of {', '.join(choices)}")
+        if choices is None and not (0 < len(value) <= 80 and all(ch.isalnum() or ch in "._:/-" for ch in value)):
+            raise ValueError(f"{name} contains characters that are not allowed")
+        return value
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number") from None
+    if not (spec[1] <= number <= spec[2]):  # also rejects NaN
+        raise ValueError(f"{name} must be between {spec[1]:g} and {spec[2]:g}")
+    return int(number) if isinstance(default, int) else number
+
+
+def load() -> dict:
+    global _cache
+    with _lock:
+        if _cache is None:
+            values = {k: v[0] for k, v in SPEC.items()}
+            try:
+                saved = json.loads(_file().read_text("utf-8"))
+            except (OSError, ValueError):
+                saved = {}
+            for key, value in (saved.items() if isinstance(saved, dict) else ()):
+                try:
+                    values[key] = clean(key, value)
+                except ValueError:
+                    pass
+            _cache = values
+        return dict(_cache)
+
+
+def get(name: str):
+    return load()[name]
+
+
+def update(changes: dict) -> dict:
+    global _cache
+    with _lock:
+        values = load()
+        for key, value in changes.items():
+            values[key] = clean(key, value)
+        temp = _file().with_suffix(".tmp")
+        temp.write_text(json.dumps(values, indent=2), "utf-8")
+        os.replace(temp, _file())
+        _cache = values
+        return dict(values)

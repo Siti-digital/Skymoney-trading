@@ -1,0 +1,282 @@
+"""Which instruments belong to each section, from NSE and AMFI public files."""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import threading
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+
+from .. import clock, config, db
+from ..net import NetError, get
+
+SEGMENTS = {
+    "large": "Large cap", "mid": "Mid cap", "small": "Small cap", "penny": "Penny stocks",
+    "etf": "ETFs", "bond": "Bonds", "mf": "Mutual funds", "new": "New arrivals",
+}
+INDEX_LISTS = {
+    "large": ("ind_nifty100list",),
+    "mid": ("ind_niftymidcap150list",),
+    "small": ("ind_niftysmallcap250list",),
+}
+# NSE's own industry tags have no "Banks" or "Defence", so sector indices add them.
+EXTRA_SECTORS = {
+    "Banks": ("ind_niftybanklist", "ind_niftypsubanklist", "ind_nifty_privatebanklist"),
+    "Defence": ("ind_niftyindiadefence_list",),
+}
+SECTOR_ALIASES = {"Automobile and Auto Components": "Automobile", "Information Technology": "IT"}
+BOND_SERIES = {"GS": "Government bond", "GB": "Sovereign gold bond"}
+SYMBOL = re.compile(r"^[A-Z0-9&_-]{1,30}$")
+
+_lock = threading.Lock()
+
+
+def _csv(raw: bytes) -> list[dict]:
+    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig", "replace")), skipinitialspace=True)
+    return [{(k or "").strip(): (v or "").strip() for k, v in row.items() if not isinstance(v, list)} for row in reader]
+
+
+def _num(text) -> float:
+    try:
+        return float(str(text).replace(",", ""))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _cached(key: str, hours: float, build):
+    found = db.cache_get(key, hours * 3600)
+    if found is not None:
+        return found
+    try:
+        value = build()
+    except (NetError, zipfile.BadZipFile, KeyError, ValueError):
+        stale = db.cache_get(key, 45 * 86400)  # an older copy beats no copy
+        if stale is None:
+            raise
+        return stale
+    db.cache_put(key, value)
+    return value
+
+
+def index_members(name: str) -> list[dict]:
+    def build():
+        rows = _csv(get(f"https://niftyindices.com/IndexConstituent/{name}.csv"))
+        out = [{"symbol": r["Symbol"], "name": r["Company Name"], "sector": r["Industry"], "isin": r["ISIN Code"]}
+               for r in rows if SYMBOL.match(r.get("Symbol", ""))]
+        if not out:
+            raise ValueError(f"{name} came back empty")
+        return out
+    return _cached(f"index:{name}", 72, build)
+
+
+def listed_equities() -> dict[str, dict]:
+    def build():
+        out = {}
+        for r in _csv(get("https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv")):
+            if SYMBOL.match(r.get("SYMBOL", "")):
+                out[r["SYMBOL"]] = {"name": r["NAME OF COMPANY"], "isin": r["ISIN NUMBER"], "listed": r["DATE OF LISTING"]}
+        return out
+    return _cached("equity_l", 24, build)
+
+
+def etf_list() -> dict[str, dict]:
+    def build():
+        out = {}
+        for r in _csv(get("https://nsearchives.nseindia.com/content/equities/eq_etfseclist.csv")):
+            if SYMBOL.match(r.get("Symbol", "")):
+                out[r["Symbol"]] = {"name": r.get("SecurityName", ""), "isin": r.get("ISINNumber", ""),
+                                    "underlying": r.get("Underlying Asset", "")}
+        return out
+    return _cached("etf_l", 72, build)
+
+
+def _bhav(day: date) -> list[dict] | None:
+    try:
+        raw = get(f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{day:%d%m%Y}.csv", retries=1)
+    except NetError as exc:
+        if exc.status in (403, 404):
+            return None
+        raise
+    return _csv(raw)
+
+
+def _row(r: dict) -> dict:
+    return {"series": r["SERIES"], "open": _num(r["OPEN_PRICE"]), "high": _num(r["HIGH_PRICE"]), "low": _num(r["LOW_PRICE"]),
+            "close": _num(r["CLOSE_PRICE"]), "prev": _num(r["PREV_CLOSE"]), "volume": _num(r["TTL_TRD_QNTY"]), "turnover": _num(r["TURNOVER_LACS"]) * 1e5,
+            "delivery": _num(r["DELIV_PER"])}
+
+
+def latest_bhav() -> dict:
+    """Latest end-of-day file: every traded NSE security with turnover and delivery share."""
+    want = clock.last_close_time().date()
+
+    def build():
+        day = want
+        for _ in range(9):
+            rows = _bhav(day)
+            if rows:
+                keep = {f"{r['SYMBOL']}|{r['SERIES']}": _row(r) for r in rows
+                        if r["SERIES"] in ("EQ", "BE", "BZ", "SM", "ST", *BOND_SERIES) and SYMBOL.match(r["SYMBOL"])}
+                return {"day": day.isoformat(), "rows": keep}
+            day = clock.previous_weekday(day)
+        raise ValueError("NSE end-of-day file is not available")
+    with _lock:
+        return _cached(f"nse_day:{want}", 24 * 5, build)
+
+
+def market_caps() -> dict[str, float]:
+    day = date.fromisoformat(latest_bhav()["day"])
+
+    def build():
+        raw = get(f"https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/PR{day:%d%m%y}.zip")
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            info = next(i for i in z.infolist() if i.filename.lower().startswith("mcap"))
+            if info.file_size > 20_000_000:
+                raise ValueError("Market cap file is larger than expected")
+            rows = _csv(z.read(info))
+        return {r["Symbol"]: _num(r["Market Cap(Rs.)"]) for r in rows if _num(r["Market Cap(Rs.)"]) > 0}
+    return _cached(f"mcap:{day}", 24 * 10, build)
+
+
+def _sector_tags() -> dict[str, str]:
+    tags = {}
+    for sector, names in EXTRA_SECTORS.items():
+        for name in names:
+            try:
+                for row in index_members(name):
+                    tags[row["symbol"]] = sector
+            except (NetError, ValueError):
+                pass
+    return tags
+
+
+def _industry_map() -> dict[str, str]:
+    try:
+        return {r["symbol"]: r["sector"] for r in index_members("ind_niftytotalmarket_list")}
+    except (NetError, ValueError):
+        return {}
+
+
+def _listing_day(text: str) -> date | None:
+    try:
+        return datetime.strptime(text.title(), "%d-%b-%Y").date()
+    except ValueError:
+        return None
+
+
+def members(segment: str) -> list[dict]:
+    """All instruments in a section, best-ranked first."""
+    if segment not in SEGMENTS:
+        raise ValueError("Unknown section")
+    if segment == "mf":
+        from . import funds
+        return funds.members()
+    bhav = latest_bhav()["rows"]
+    if segment == "etf":
+        out = [{"symbol": s, "name": i["name"], "sector": _etf_group(f"{i['underlying']} {i['name']}"), "isin": i["isin"],
+                "kind": "etf", **_pick(bhav.get(f"{s}|EQ"))} for s, i in etf_list().items() if f"{s}|EQ" in bhav]
+        return sorted(out, key=lambda r: -r["turnover"])
+    if segment == "bond":
+        out = [{"symbol": key.split("|")[0], "name": bond_name(key.split("|")[0], r["series"]), "sector": BOND_SERIES[r["series"]],
+                "isin": "", "kind": "bond", **_pick(r)} for key, r in bhav.items() if r["series"] in BOND_SERIES]
+        return sorted(out, key=lambda r: -r["turnover"])
+
+    caps, tags, listed = market_caps(), _sector_tags(), listed_equities()
+    if segment in INDEX_LISTS:
+        base = [r for name in INDEX_LISTS[segment] for r in index_members(name)]
+    else:
+        industry, etfs = _industry_map(), etf_list()
+        base = [{"symbol": s, "name": i["name"], "isin": i["isin"], "sector": industry.get(s, "Unclassified"), "listed": i["listed"]}
+                for s, i in listed.items() if s not in etfs]
+    out = []
+    limit = config.get("penny_price")
+    since = clock.now().date() - timedelta(days=config.get("new_listing_days"))
+    for r in base:
+        s = r["symbol"]
+        row = bhav.get(f"{s}|EQ") or bhav.get(f"{s}|BE")
+        if not row or row["close"] <= 0:
+            continue
+        if segment == "penny" and not row["close"] < limit:
+            continue
+        if segment == "new":
+            day = _listing_day(r["listed"])
+            if not day or day < since:
+                continue
+        sector = tags.get(s) or SECTOR_ALIASES.get(r["sector"], r["sector"])
+        out.append({"symbol": s, "name": r["name"], "sector": sector, "isin": r["isin"], "kind": "equity",
+                    "listed": listed.get(s, {}).get("listed", ""), "mcap": caps.get(s, 0.0), **_pick(row)})
+    # Penny stocks rank by money traded: size means little if you cannot get out.
+    rank = "turnover" if segment == "penny" else "mcap"
+    return sorted(out, key=lambda r: -r[rank])
+
+
+def _pick(row: dict) -> dict:
+    return {k: row[k] for k in ("series", "close", "turnover", "delivery")}
+
+
+def _etf_group(text: str) -> str:
+    t = text.upper()
+    for group, words in {
+        "Gold": ("GOLD",), "Silver": ("SILVER",), "Liquid": ("LIQUID", "1D RATE", "OVERNIGHT"),
+        "Debt": ("GILT", "BOND", "G-SEC", "GSEC", "SDL", "10 YR", "10YR", "5YR"),
+        "Overseas": ("NASDAQ", "S&P 500", "HANG SENG", "NYSE", "FANG"), "Banks": ("BANK",), "IT": (" IT", "NIFTYIT", "TECH"),
+        "Healthcare": ("HEALTH", "PHARMA"), "Defence": ("DEFENCE",), "Automobile": ("AUTO", "EV "),
+    }.items():
+        if any(w in t for w in words):
+            return group
+    return "Broad and thematic"
+
+
+def bond_name(symbol: str, series: str) -> str:
+    m = re.match(r"^(\d{3,4})GS(\d{4})", symbol)
+    if m:
+        return f"Government of India {int(m[1]) / 100:.2f}% {m[2]}"
+    m = re.match(r"^SGB([A-Z]{1,3})(\d{2})", symbol)
+    if m:
+        return f"Sovereign Gold Bond, matures 20{m[2]}"
+    return symbol
+
+
+def bond_history(sessions: int = 90) -> dict[str, list]:
+    """Daily bars for listed bonds, assembled from NSE end-of-day files."""
+    end = date.fromisoformat(latest_bhav()["day"])
+    days, day = [], end
+    while len(days) < sessions:
+        days.append(day)
+        day = clock.previous_weekday(day)
+
+    def load(d: date):
+        key = f"bonds:{d}"
+        found = db.cache_get(key, 400 * 86400)
+        if found is None:
+            rows = _bhav(d)
+            found = [] if rows is None else [
+                [r["SYMBOL"], *(_row(r)[k] for k in ("open", "high", "low", "close", "volume"))]
+                for r in rows if r["SERIES"] in BOND_SERIES]
+            db.cache_put(key, found)
+        return d, found
+
+    history: dict[str, list] = {}
+    with ThreadPoolExecutor(6) as pool:
+        for d, rows in sorted(pool.map(load, days)):
+            for symbol, *bar in rows:
+                history.setdefault(symbol, []).append([d.toordinal(), *bar])
+    return history
+
+
+def pick(segment: str, count: int, sector: str = "") -> tuple[list[dict], int]:
+    """The top `count` of a section, optionally in one sector, and how many exist."""
+    found = members(segment)
+    if sector:
+        found = [r for r in found if r["sector"] == sector]
+    return found[:count], len(found)
+
+
+def sectors(segment: str) -> list[dict]:
+    counts: dict[str, int] = {}
+    for r in members(segment):
+        counts[r["sector"]] = counts.get(r["sector"], 0) + 1
+    return [{"name": k, "count": v} for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]

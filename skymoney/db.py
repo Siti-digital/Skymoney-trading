@@ -1,0 +1,106 @@
+"""One SQLite file for cached data, the TEST account and the order log."""
+
+from __future__ import annotations
+
+import io
+import json
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+
+import numpy as np
+
+from .paths import data_dir
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, at REAL NOT NULL, body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS hist(symbol TEXT PRIMARY KEY, at REAL NOT NULL, body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS account(id INTEGER PRIMARY KEY CHECK(id=1), cash REAL NOT NULL, start REAL NOT NULL, opened REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS positions(symbol TEXT PRIMARY KEY, name TEXT, kind TEXT NOT NULL, product TEXT NOT NULL,
+  qty REAL NOT NULL, avg REAL NOT NULL, stop REAL, target REAL, opened REAL NOT NULL, checked REAL NOT NULL, fees REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, name TEXT, kind TEXT NOT NULL,
+  side TEXT NOT NULL, qty REAL NOT NULL, type TEXT NOT NULL, price REAL, product TEXT NOT NULL, stop REAL, target REAL,
+  status TEXT NOT NULL, note TEXT, placed REAL NOT NULL, done REAL, fill REAL, fees REAL, pnl REAL, blocked REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS equity(day TEXT PRIMARY KEY, value REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS live_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS protect(order_id TEXT PRIMARY KEY, body TEXT NOT NULL, status TEXT NOT NULL, at REAL NOT NULL);
+"""
+
+_lock = threading.RLock()
+_conn: sqlite3.Connection | None = None
+
+
+def _connection() -> sqlite3.Connection:
+    global _conn
+    if _conn is None:
+        _conn = sqlite3.connect(data_dir() / "skymoney.db", check_same_thread=False, isolation_level=None)
+        _conn.row_factory = sqlite3.Row
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.executescript(SCHEMA)
+    return _conn
+
+
+@contextmanager
+def tx():
+    """All-or-nothing write, serialised across threads."""
+    with _lock:
+        c = _connection()
+        if c.in_transaction:  # nested call joins the outer transaction
+            yield c
+            return
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield c
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
+
+def rows(sql: str, args=()) -> list[dict]:
+    with _lock:
+        return [dict(r) for r in _connection().execute(sql, args).fetchall()]
+
+
+def one(sql: str, args=()) -> dict | None:
+    found = rows(sql, args)
+    return found[0] if found else None
+
+
+def close() -> None:
+    global _conn
+    with _lock:
+        if _conn is not None:
+            _conn.close()
+            _conn = None
+
+
+def cache_get(key: str, max_age: float):
+    row = one("SELECT at, body FROM cache WHERE key=?", (key,))
+    return json.loads(row["body"]) if row and time.time() - row["at"] <= max_age else None
+
+
+def cache_put(key: str, value) -> None:
+    with tx() as c:
+        c.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, time.time(), json.dumps(value).encode()))
+
+
+def hist_put(symbol: str, days: np.ndarray, ohlcv: np.ndarray) -> None:
+    buf = io.BytesIO()
+    np.savez_compressed(buf, d=days.astype("int32"), x=ohlcv.astype("float64"))
+    with tx() as c:
+        c.execute("INSERT OR REPLACE INTO hist VALUES(?,?,?)", (symbol, time.time(), buf.getvalue()))
+
+
+def hist_get(symbol: str, newer_than: float):
+    row = one("SELECT at, body FROM hist WHERE symbol=?", (symbol,))
+    if not row or row["at"] < newer_than:
+        return None
+    with np.load(io.BytesIO(row["body"]), allow_pickle=False) as z:
+        return z["d"], z["x"]
+
+
+def log_live(event: str, detail: dict) -> None:
+    with tx() as c:
+        c.execute("INSERT INTO live_log(at,event,detail) VALUES(?,?,?)", (time.time(), event, json.dumps(detail)))
