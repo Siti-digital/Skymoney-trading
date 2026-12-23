@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS protect(order_id TEXT PRIMARY KEY, body TEXT NOT NULL
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
+refresh_from = 0.0  # Fetch Market sets this: market lists saved earlier count as expired
 
 
 def _connection() -> sqlite3.Connection:
@@ -79,6 +80,11 @@ def close() -> None:
 def cache_get(key: str, max_age: float):
     row = one("SELECT at, body FROM cache WHERE key=?", (key,))
     return json.loads(row["body"]) if row and time.time() - row["at"] <= max_age else None
+
+
+def limit(seconds: float) -> float:
+    """How old a saved market list may be, allowing for a Fetch Market request."""
+    return min(seconds, time.time() - refresh_from)
 
 
 def cache_put(key: str, value) -> None:

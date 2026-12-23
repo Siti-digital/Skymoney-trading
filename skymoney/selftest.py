@@ -24,20 +24,25 @@ def attach(window) -> None:
                 if not raw:
                     continue
                 out.update(json.loads(raw))
-                if out["nav"] == 11 and "NIFTY" in out["top"] and "TEST cash" in out["top"]:
+                if out["nav"] == 12 and "NIFTY" in out["top"] and "SENSEX" in out["top"] and "Account" in out["top"]:
                     out["ok"] = True
                     break
+            for _ in range(60):  # the plain list must be there before any analysis
+                out["listed"] = window.evaluate_js("document.querySelectorAll('#main tr.raw').length") or 0
+                if out["listed"]:
+                    break
+                time.sleep(0.5)
             # A real scan, pressed through the page like a user would.
             window.evaluate_js("[...document.querySelectorAll('#main button')].find(b => b.innerText === 'Analyse').click()")
             rows = 0
             for _ in range(180):
                 time.sleep(0.5)
-                rows = window.evaluate_js("document.querySelectorAll('#main tbody tr').length") or 0
+                rows = window.evaluate_js("document.querySelectorAll('#main tr.pick:not(.raw)').length") or 0
                 if rows >= 40:
                     break
             out["scan_rows"] = rows
             out["first_row"] = window.evaluate_js("(document.querySelector('#main tbody tr') || {}).innerText || ''")
-            out["ok"] = out["ok"] and rows >= 40
+            out["ok"] = out["ok"] and rows >= 40 and out["listed"] > 0
             # An injected script without this run's nonce must not execute.
             window.evaluate_js("(()=>{const s=document.createElement('script');s.textContent='window.__leak=1';document.body.append(s)})()")
             out["policy_blocks_scripts"] = window.evaluate_js("window.__leak === undefined")

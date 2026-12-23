@@ -157,7 +157,7 @@ def quote(keys: list[str]) -> dict:
         return _call("GET", "/quote", params=[("i", k) for k in keys]) or {}
     except KiteError as exc:
         if exc.status == 403 and exc.kind != "TokenException":
-            raise NetError("Your Kite key has no market data. That needs the paid Connect plan. Switch the feed to Upstox.") from None
+            raise NetError("This Zerodha key has no price data. Live prices need an app of type Connect (₹500 a month) at developers.kite.trade.") from None
         raise NetError(str(exc)) from None
 
 

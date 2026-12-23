@@ -29,12 +29,19 @@ Choose the source in Settings and switch whenever you like.
 |---|---|---|
 | Public | Free | About 15 minutes late. Works without an account. |
 | Upstox | Free | Live. Needs an Upstox account and an **Analytics Token** (read-only, lasts one year) from [Upstox developer apps](https://account.upstox.com/developer/apps), Analytics tab. |
-| Kite Connect | ₹500 a month | Live. Turn it on in Settings after subscribing at [Kite developers](https://developers.kite.trade/apps). |
+| Kite Connect | ₹500 a month | Live. Settings, *Live prices from Zerodha*, lists the steps. |
+
+## Finding stocks
+
+- Every section lists all its members before any analysis. Set how many to analyse, up to the whole section, and press **Analyse**. The first scan of a stock takes about 0.4 seconds, so 200 take about a minute and all small caps about 16 minutes. You can stop at any time.
+- Large cap is the 100 biggest companies on NSE by market value, mid cap the next 150, and small cap everyone else.
+- **Fetch market** downloads the lists again and shows what joined or left each section. Lists also refresh by themselves every day. A new IPO appears on the evening of its first trading day.
+- **Search** (Ctrl+K) covers NSE stocks, ETFs, bonds, mutual funds and indices. SME shares, BSE-only shares, futures, options and commodities are not covered.
 
 ## Connecting Zerodha for POWER mode
 
 1. Create a **Personal** app (free) at [Kite developers](https://developers.kite.trade/apps).
-2. Set its redirect URL to `http://127.0.0.1:5010/kite`.
+2. Set its redirect URL to `http://127.0.0.1:5010/kite`. Leave the postback URL empty.
 3. Register your static IP address there. Zerodha rejects API orders from any other address. Funds and holdings can be read without it.
 4. Paste the API key and secret into Settings, then sign in. Zerodha ends the session every day, so you sign in once each trading day.
 
@@ -57,7 +64,7 @@ Four years, after charges and slippage:
 | Section | Engine per year | Holding the same stocks equally | Engine's worst fall |
 |---|---|---|---|
 | Large cap | 12.4% (NIFTY: 9.4%) | 21.2% | -23.4% |
-| Small cap | 33.6% | 38.4% | -28.9% |
+| Small cap (250 names) | 33.6% | 38.4% | -28.9% |
 
 Simply holding beat the engine in both. All these figures are flattering, because the test uses today's index members, which leaves out companies that failed or dropped out. Strong buy votes made money about 50 to 54% of the time over 10 days. Use TEST mode for a good while before risking real money.
 

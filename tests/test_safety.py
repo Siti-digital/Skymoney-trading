@@ -48,7 +48,7 @@ def test_screen_state_never_contains_keys(monkeypatch):
 
 
 @pytest.mark.parametrize("call", [
-    ("detail", "../../etc"), ("detail", "<script>"), ("scan", "large", 5, ""), ("scan", "x", 50, ""), ("scan", "large", 1e9, ""), ("quote", None),
+    ("detail", "../../etc"), ("detail", "<script>"), ("scan", "large", 0, ""), ("scan", "x", 50, ""), ("scan", "large", 1e9, ""), ("quote", None),
     ("open_link", "http://evil.com", ""), ("open_link", "screener", "A/../../x"), ("open_link", "cdsl", ""), ("save_key", "upstox_token", "short"),
     ("save_key", "other", "x" * 40), ("backtest", "large", 50, "", {"evil": 1}), ("test_reset", "yes"), ("power", True, "POWER")])
 def test_bridge_refuses_bad_input(call, monkeypatch):

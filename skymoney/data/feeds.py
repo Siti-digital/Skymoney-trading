@@ -117,8 +117,8 @@ class UpstoxFeed:
         return json.loads(raw).get("data") or {}
 
     def key(self, item: dict) -> str | None:
-        if item["symbol"].startswith("^"):
-            return "NSE_INDEX|Nifty 50"
+        if item.get("kind") == "index":
+            return item.get("upstox")
         if item.get("isin", "").startswith("IN"):
             return f"NSE_EQ|{item['isin']}"
         return upstox_keys().get(item["symbol"])
@@ -153,7 +153,7 @@ class KiteFeed:
 
     def quotes(self, items: list[dict]) -> dict[str, Quote]:
         from ..broker import kite
-        keys = {("NSE:NIFTY 50" if i["symbol"].startswith("^") else f"NSE:{kite.trading_symbol(i)}"): i["symbol"] for i in items}
+        keys = {(i["kite"] if i.get("kind") == "index" else f"NSE:{kite.trading_symbol(i)}"): i["symbol"] for i in items}
         out, names = {}, list(keys)
         for n in range(0, len(names), 500):
             if n:

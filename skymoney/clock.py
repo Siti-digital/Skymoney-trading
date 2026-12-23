@@ -41,9 +41,9 @@ def last_close_time(at: datetime | None = None) -> datetime:
 def status(at: datetime | None = None) -> str:
     at = at or now()
     if at.weekday() >= 5:
-        return "Weekend"
+        return "Closed"
     if time(9, 0) <= at.time() < OPEN:
         return "Pre-open"
     if OPEN <= at.time() < CLOSE:
-        return "Session hours"
+        return "Open"
     return "Closed"

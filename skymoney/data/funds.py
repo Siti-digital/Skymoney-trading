@@ -41,7 +41,7 @@ def _parse(raw: bytes) -> list[dict]:
 def latest() -> list[dict]:
     day = clock.last_close_time().date()
     key = f"amfi:{day}"
-    found = db.cache_get(key, 12 * 3600)
+    found = db.cache_get(key, db.limit(12 * 3600))
     if found is None:
         found = _parse(get("https://portal.amfiindia.com/spages/NAVAll.txt", timeout=45))
         db.cache_put(key, found)
@@ -116,7 +116,7 @@ def members() -> list[dict]:
         return sorted(found, key=lambda r: -r["rank_score"])
 
     key = f"mf_members:{today}"
-    found = db.cache_get(key, 12 * 3600)
+    found = db.cache_get(key, db.limit(12 * 3600))
     if found is None:
         found = build()
         db.cache_put(key, found)

@@ -11,17 +11,20 @@ import threading
 import time
 import webbrowser
 from collections import deque
+from datetime import datetime
 from urllib.parse import quote as urlquote
 
 from . import __version__, brain, clock, config, db, scanner, vault
 from .analysis import plan
 from .analysis.strategies import LIBRARY
 from .broker import costs, guard, kite, login, paper
-from .data import feeds, universe
+from .data import feeds, indices, prices, universe
 from .net import NetError
 
 log = logging.getLogger("skymoney")
 SYMBOL = re.compile(r"^[A-Z0-9&_-]{1,30}$")
+MOST = 10_000
+MOST_BACKTEST = 500
 KNOWN = (ValueError, RuntimeError, NetError, brain.BrainError, kite.KiteError, guard.GuardError)
 KEY_SHAPES = {
     "upstox_token": re.compile(r"^[A-Za-z0-9_\-.=]{20,4000}$"),
@@ -74,9 +77,9 @@ def _segment(x) -> str:
 
 
 def _count(x) -> int:
-    if isinstance(x, bool) or not isinstance(x, (int, float)) or not 10 <= x <= 200:
-        raise ValueError("Choose between 10 and 200")
-    return int(x)
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not 1 <= x <= MOST:
+        raise ValueError(f"Choose a number from 10 to {MOST}")
+    return max(10, int(x))  # signals compare stocks with each other, so a few alone mean little
 
 
 def _sector(x) -> str:
@@ -99,6 +102,21 @@ def _price(x) -> float | None:
     return x
 
 
+def _brief(r: dict) -> dict:
+    prev = r.get("prev") or 0
+    return {"symbol": r["symbol"], "name": r["name"], "sector": r["sector"], "kind": r["kind"], "price": r["close"], "day": round(100 * (r["close"] / prev - 1), 2) if prev else None,
+            "mcap": r.get("mcap", 0), "turnover": r["turnover"], "listed": r.get("listed", ""), "series": r["series"]}
+
+
+def _market(nifty) -> dict:
+    """Open or closed. Holidays show up as a session with no NIFTY trades today;
+    delayed prices need until 9:40 to prove it."""
+    now, status, holiday = clock.now(), clock.status(), False
+    if status == "Open" and nifty and now.hour * 60 + now.minute >= 580 and datetime.fromtimestamp(nifty.ts, clock.IST).date() < now.date():
+        status, holiday = "Closed", True
+    return {"market": status, "holiday": holiday, "hours": f"{clock.OPEN:%H:%M} to {clock.CLOSE:%H:%M}"}
+
+
 class Api:
     """pywebview exposes the public methods to our own page. Names starting with
     an underscore stay private."""
@@ -112,6 +130,9 @@ class Api:
         self._live: dict = {}
         self._live_at = 0.0
         self._cdsl = ""
+        self._book: list[dict] = []
+        self._book_key: tuple = ()
+        self._lists_at = 0.0
         self._stop = threading.Event()
         self._lock = threading.Lock()
 
@@ -145,6 +166,20 @@ class Api:
                         book[r["symbol"]] = r
                 self._directory, self._directory_day = book, day
             return self._directory.get(symbol)
+
+    def _search_book(self) -> list[dict]:
+        """Everything that can be found by search, best known first."""
+        key = (universe.latest_bhav()["day"], config.get("penny_price"), db.refresh_from)
+        if self._book_key != key or not self._book:
+            book = [{"symbol": n, "name": n, "kind": "index", "segment": "index", "sector": "Index", "price": None, "day": None} for n in indices.names()]
+            whole = True
+            for segment in ("large", "mid", "small", "etf", "bond", "mf"):
+                try:
+                    book += [{**_brief(r), "segment": segment} for r in universe.members(segment)]
+                except NetError:
+                    whole = False  # one source being down must not break search for the rest
+            self._book, self._book_key = book, key if whole else ()
+        return self._book
 
     def _item(self, symbol: str) -> dict:
         item = self._lookup(_symbol(symbol))
@@ -209,7 +244,16 @@ class Api:
 
     def _start(self) -> None:
         paper.account()
+        threading.Thread(target=self._warm, daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
+
+    def _warm(self) -> None:
+        try:
+            if universe.classify():
+                self._lists_at, self._book_key = time.time(), ()
+            self._search_book()  # so the first search is instant
+        except Exception as exc:
+            log.warning("Search list: %s", type(exc).__name__)
 
     def _close(self) -> None:
         self._stop.set()
@@ -232,13 +276,15 @@ class Api:
     @call
     def state(self, since=0):
         feed = feeds.active()
-        nifty = feeds.quotes([{"symbol": "^NSEI", "kind": "index"}], 5 if feed.realtime else 90).get("^NSEI")
+        found = feeds.quotes([indices.NIFTY, indices.SENSEX], 5 if feed.realtime else 90)
+        top = [(label, indices.settled(i, found.get(i["symbol"]))) for label, i in (("NIFTY 50", indices.NIFTY), ("SENSEX", indices.SENSEX))]
         with self._lock:
             fresh = [n for n in self._notices if n["id"] > int(since)]
-        out = {"power": guard.power_on(), "halted": guard.halted(), "market": clock.status(), "time": clock.now().strftime("%H:%M"), "feed": feed.name,
+        out = {"power": guard.power_on(), "halted": guard.halted(), **_market(found.get("^NSEI")), "feed": feed.name,
                "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh,
                "scan_at": scanner.current.at, "backtest_at": scanner.last_backtest.get("at", 0), "connections": self._connections(),
-               "nifty": {"price": nifty.price, "day": 100 * (nifty.price / nifty.prev_close - 1)} if nifty and nifty.prev_close else None}
+               "lists_at": self._lists_at, "fetch_at": scanner.last_fetch.get("at", 0), "indices": [
+                   {"label": label, "price": v[0] if v else None, "day": v[1] if v else None} for label, v in top]}
         try:
             if guard.power_on():
                 acct = self._live_account()
@@ -250,9 +296,75 @@ class Api:
             out["money"], out["money_error"] = None, str(exc)
         return out
 
+    # ---------- lists and search ----------
+
     @call
-    def sectors(self, segment):
-        return universe.sectors(_segment(segment))
+    def listing(self, segment):
+        """Everything in a section, before any analysis."""
+        return {"day": universe.latest_bhav()["day"], "rows": [_brief(r) for r in universe.members(_segment(segment))]}
+
+    @call
+    def indices(self):
+        return indices.rows()
+
+    @call
+    def index_detail(self, name):
+        if not isinstance(name, str) or len(name) > 100:
+            raise ValueError("Unknown index")
+        return indices.detail(name)
+
+    @call
+    def preview(self, symbol):
+        """What is known about something that has not been analysed."""
+        symbol = _symbol(symbol)
+        row = next((r for r in self._search_book() if r["symbol"] == symbol and r["kind"] != "index"), None)
+        if not row:
+            raise ValueError("That security is not trading on NSE")
+        out = {"row": {**row, "owned": symbol in self._owned()}, "candles": []}
+        if row["kind"] in ("equity", "etf"):
+            f = prices.load([symbol]).get(symbol)
+            if f is not None:
+                out["candles"] = [[d.date().isoformat(), *(round(float(x), 2) for x in v[:4]), int(v[4])] for d, v in zip(f.index[-260:], f.iloc[-260:].to_numpy())]
+        return out
+
+    @call
+    def search(self, text):
+        words = str(text)[:60].lower().split()
+        if not words:
+            return []
+        whole, found = " ".join(words), []
+        for n, r in enumerate(self._search_book()):
+            symbol, name = r["symbol"].lower(), r["name"].lower()
+            if symbol == whole or name == whole or (r["kind"] == "index" and whole in name.split()):
+                rank = 0
+            elif symbol.startswith(whole):
+                rank = 1
+            elif name.startswith(whole):
+                rank = 2
+            elif all(any(p.startswith(w) for p in re.split(r"[^a-z0-9.&]+", name)) for w in words):
+                rank = 3
+            elif all(w in name or w in symbol for w in words):
+                rank = 4
+            else:
+                continue
+            found.append((rank, n, r))
+        return [r for _, _, r in sorted(found, key=lambda x: x[:2])[:12]]
+
+    @call
+    def fetch_market(self):
+        def work():
+            scanner.fetch_market()
+            with self._lock:
+                self._directory_day, self._book_key = "", ()
+        return scanner.job.start("fetch", work)
+
+    @call
+    def fetch_result(self):
+        return scanner.last_fetch or None
+
+    @call
+    def stop_job(self):
+        scanner.job.stop()
 
     # ---------- analysis ----------
 
@@ -265,6 +377,11 @@ class Api:
             scanner.scan(segment, count, sector, owned)
             threading.Thread(target=scanner.warm_ai, daemon=True).start()
         return scanner.job.start("scan", work)
+
+    @call
+    def analyse_one(self, segment, symbol):
+        segment, symbol, owned = _segment(segment), _symbol(symbol), self._owned()
+        return scanner.job.start("scan", lambda: scanner.scan(segment, 0, "", owned, symbol))
 
     @call
     def results(self):
@@ -315,6 +432,8 @@ class Api:
     @call
     def backtest(self, segment, count, sector="", options=None):
         segment, count, sector = _segment(segment), _count(count), _sector(sector)
+        if count > MOST_BACKTEST:
+            raise ValueError(f"A backtest can use up to {MOST_BACKTEST} stocks")
         if segment in ("bond", "mf", "new"):
             raise ValueError("Backtests need years of daily trading: use a stock or ETF section")
         shape = {"enter": (0.5, 0.95, float), "max_positions": (1, 50, int), "stop_atr": (0.5, 8, float), "target_r": (0.5, 8, float), "max_days": (2, 250, int),
@@ -401,6 +520,11 @@ class Api:
             problem = feeds.FEEDS[changes["feed"]].ready()
             if problem:
                 raise ValueError(problem)
+            if changes["feed"] == "kite":  # a free key signs in fine but has no prices: find out now
+                try:
+                    feeds.FEEDS["kite"].quotes([indices.NIFTY])
+                except NetError as exc:
+                    raise ValueError(str(exc)) from None
         out = config.update(changes)
         if "feed" in changes:
             feeds.reset()
@@ -415,7 +539,7 @@ class Api:
             old = vault.get(name)
             vault.put(name, value)
             try:
-                found = feeds.FEEDS["upstox"].quotes([{"symbol": "^NSEI", "kind": "index"}])
+                found = feeds.FEEDS["upstox"].quotes([indices.NIFTY])
             except NetError as exc:
                 vault.put(name, old) if old else vault.drop(name)
                 raise ValueError(f"Upstox did not accept it: {exc}") from None

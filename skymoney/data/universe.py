@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 import threading
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -17,21 +19,24 @@ SEGMENTS = {
     "large": "Large cap", "mid": "Mid cap", "small": "Small cap", "penny": "Penny stocks",
     "etf": "ETFs", "bond": "Bonds", "mf": "Mutual funds", "new": "New arrivals",
 }
-INDEX_LISTS = {
-    "large": ("ind_nifty100list",),
-    "mid": ("ind_niftymidcap150list",),
-    "small": ("ind_niftysmallcap250list",),
-}
+# SEBI's size groups: the 100 largest companies, the next 150, then everyone else.
+SIZE = {"large": (0, 100), "mid": (100, 250), "small": (250, None)}
 # NSE's own industry tags have no "Banks" or "Defence", so sector indices add them.
 EXTRA_SECTORS = {
     "Banks": ("ind_niftybanklist", "ind_niftypsubanklist", "ind_nifty_privatebanklist"),
     "Defence": ("ind_niftyindiadefence_list",),
 }
 SECTOR_ALIASES = {"Automobile and Auto Components": "Automobile", "Information Technology": "IT"}
+# Yahoo classifies the ~1,900 smaller companies that NSE's own lists leave out.
+YAHOO_SECTORS = {"Technology": "IT", "Healthcare": "Healthcare", "Financial Services": "Financial Services", "Industrials": "Industrials",
+                 "Consumer Cyclical": "Consumer Discretionary", "Consumer Defensive": "Fast Moving Consumer Goods", "Basic Materials": "Materials",
+                 "Energy": "Oil Gas & Consumable Fuels", "Utilities": "Power", "Real Estate": "Realty", "Communication Services": "Media and Telecom"}
 BOND_SERIES = {"GS": "Government bond", "GB": "Sovereign gold bond"}
 SYMBOL = re.compile(r"^[A-Z0-9&_-]{1,30}$")
 
+log = logging.getLogger("skymoney")
 _lock = threading.Lock()
+stale: set[str] = set()  # lists that could not be refreshed, so an older copy is in use
 
 
 def _csv(raw: bytes) -> list[dict]:
@@ -47,16 +52,18 @@ def _num(text) -> float:
 
 
 def _cached(key: str, hours: float, build):
-    found = db.cache_get(key, hours * 3600)
+    found = db.cache_get(key, db.limit(hours * 3600))
     if found is not None:
         return found
     try:
+        stale.discard(key)
         value = build()
     except (NetError, zipfile.BadZipFile, KeyError, ValueError):
-        stale = db.cache_get(key, 45 * 86400)  # an older copy beats no copy
-        if stale is None:
+        old = db.cache_get(key, 45 * 86400)  # an older copy beats no copy
+        if old is None:
             raise
-        return stale
+        stale.add(key)
+        return old
     db.cache_put(key, value)
     return value
 
@@ -185,12 +192,10 @@ def members(segment: str) -> list[dict]:
         return sorted(out, key=lambda r: -r["turnover"])
 
     caps, tags, listed = market_caps(), _sector_tags(), listed_equities()
-    if segment in INDEX_LISTS:
-        base = [r for name in INDEX_LISTS[segment] for r in index_members(name)]
-    else:
-        industry, etfs = _industry_map(), etf_list()
-        base = [{"symbol": s, "name": i["name"], "isin": i["isin"], "sector": industry.get(s, "Unclassified"), "listed": i["listed"]}
-                for s, i in listed.items() if s not in etfs]
+    industry, etfs = _industry_map(), etf_list()
+    learned = {**(db.cache_get("sectors_yahoo", 400 * 86400) or {}), **(db.cache_get("sectors_learned", 400 * 86400) or {})}
+    base = [{"symbol": s, "name": i["name"], "isin": i["isin"], "sector": industry.get(s) or learned.get(s, "Unclassified"), "listed": i["listed"]}
+            for s, i in listed.items() if s not in etfs]
     out = []
     limit = config.get("penny_price")
     since = clock.now().date() - timedelta(days=config.get("new_listing_days"))
@@ -210,11 +215,87 @@ def members(segment: str) -> list[dict]:
                     "listed": listed.get(s, {}).get("listed", ""), "mcap": caps.get(s, 0.0), **_pick(row)})
     # Penny stocks rank by money traded: size means little if you cannot get out.
     rank = "turnover" if segment == "penny" else "mcap"
-    return sorted(out, key=lambda r: -r[rank])
+    out.sort(key=lambda r: -r[rank])
+    first, last = SIZE.get(segment, (0, None))
+    return out[first:last]
+
+
+def classify(max_days: float = 30) -> bool:
+    """Look up every company's sector in bulk. True if anything new was saved."""
+    if db.cache_get("sectors_yahoo", max_days * 86400) is not None:
+        return False
+    import yfinance as yf
+
+    def load(sector: str) -> dict[str, str]:
+        found, offset = {}, 0
+        while offset < 5000:
+            page = yf.screen(yf.EquityQuery("and", [yf.EquityQuery("eq", ["exchange", "NSI"]), yf.EquityQuery("eq", ["sector", sector])]),
+                             size=250, offset=offset, sortField="ticker", sortAsc=True)
+            found.update({q["symbol"].removesuffix(".NS"): YAHOO_SECTORS[sector] for q in page["quotes"]})
+            offset += 250
+            if not page["quotes"] or offset >= page["total"]:
+                break
+        return found
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            found = {k: v for part in pool.map(load, YAHOO_SECTORS) for k, v in part.items()}
+    except Exception as exc:  # the library raises many types; sectors are helpful, not essential
+        log.warning("Sector lookup failed: %s", type(exc).__name__)
+        return False
+    if len(found) < 1000:
+        return False
+    db.cache_put("sectors_yahoo", found)
+    return True
+
+
+def learn_sectors(found: dict[str, str]) -> None:
+    """Remember sectors read from company accounts, for firms NSE leaves unclassified."""
+    if found:
+        found = {k: YAHOO_SECTORS.get(v, v) for k, v in found.items()}
+        db.cache_put("sectors_learned", {**(db.cache_get("sectors_learned", 400 * 86400) or {}), **found})
+
+
+def around(segment: str, symbol: str, count: int = 30) -> list[dict]:
+    """One instrument with its nearest neighbours by rank. Signals compare stocks
+    with each other, so a single one cannot be judged alone."""
+    found = members(segment)
+    at = next((i for i, r in enumerate(found) if r["symbol"] == symbol), None)
+    if at is None:
+        raise ValueError("That is not in this section")
+    first = max(0, min(at - count // 2, len(found) - count))
+    return found[first:first + count]
+
+
+# ---------- Fetch Market ----------
+
+def _census() -> dict[str, dict[str, str]]:
+    return {s: {r["symbol"]: r["name"] for r in members(s)} for s in SEGMENTS}
+
+
+def refresh(progress=None) -> dict:
+    """Download every list again and report what joined or left since last time."""
+    old = db.cache_get("census", 3650 * 86400) or {"at": time.time(), "sections": _census()}
+    db.refresh_from = time.time()
+    stale.clear()
+    classify(1)
+    now = {}
+    for n, s in enumerate(SEGMENTS):
+        now[s] = {r["symbol"]: r["name"] for r in members(s)}
+        if progress:
+            progress(n + 1, len(SEGMENTS))
+    db.cache_put("census", {"at": time.time(), "sections": now})
+
+    def all_stocks(c):
+        return {k: v for s in SIZE for k, v in c.get(s, {}).items()}
+    pairs = [("all", "All NSE stocks", all_stocks(old["sections"]), all_stocks(now))]
+    pairs += [(s, label, old["sections"].get(s, {}), now[s]) for s, label in SEGMENTS.items()]
+    return {"at": time.time(), "since": old["at"], "day": latest_bhav()["day"], "failed": len(stale), "sections": [
+        {"key": k, "label": label, "before": len(a), "now": len(b), "added": [{"symbol": s, "name": b[s]} for s in b if s not in a],
+         "left": [{"symbol": s, "name": a[s]} for s in a if s not in b]} for k, label, a, b in pairs]}
 
 
 def _pick(row: dict) -> dict:
-    return {k: row[k] for k in ("series", "close", "turnover", "delivery")}
+    return {k: row[k] for k in ("series", "close", "prev", "turnover", "delivery")}
 
 
 def _etf_group(text: str) -> str:
@@ -273,10 +354,3 @@ def pick(segment: str, count: int, sector: str = "") -> tuple[list[dict], int]:
     if sector:
         found = [r for r in found if r["sector"] == sector]
     return found[:count], len(found)
-
-
-def sectors(segment: str) -> list[dict]:
-    counts: dict[str, int] = {}
-    for r in members(segment):
-        counts[r["sector"]] = counts.get(r["sector"], 0) + 1
-    return [{"name": k, "count": v} for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]

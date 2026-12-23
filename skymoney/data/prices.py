@@ -34,7 +34,7 @@ class Panel:
 
 
 def ticker(symbol: str) -> str:
-    return symbol if symbol.startswith("^") else f"{symbol}.NS"
+    return symbol if symbol.startswith("^") or "." in symbol else f"{symbol}.NS"
 
 
 def _clean(frame: pd.DataFrame) -> pd.DataFrame:
@@ -112,20 +112,42 @@ def panel(frames: dict[str, pd.DataFrame], index: pd.Series) -> Panel:
     return Panel(close=filled, volume=volume.fillna(0).where(filled.notna()), index=index, **parts)
 
 
+def _fill_index(frames: dict[str, pd.DataFrame]) -> None:
+    """Every table is lined up on NIFTY's dates, so a day missing from Yahoo's
+    NIFTY history would vanish for every stock. Fill such days from NSE."""
+    from . import indices
+    if INDEX not in frames or len(frames) < 2:
+        return
+    index, counts = frames[INDEX], {}
+    for s, f in frames.items():
+        if s != INDEX:
+            for d in f.index.difference(index.index):
+                counts[d] = counts.get(d, 0) + 1
+    seen = [d for d, n in counts.items() if n * 2 >= len(frames) - 1 and index.index[0] < d < index.index[-1]]
+    for d in sorted(seen)[-20:]:
+        bar = indices.nifty_bar(d.date())
+        if bar:
+            index.loc[d] = bar
+    frames[INDEX] = index.sort_index()
+
+
 def _append_nse_day(frames: dict[str, pd.DataFrame]) -> None:
     """Yahoo publishes the latest daily bar hours late. NSE's own file is out the
     same evening, so add that day where it lines up with the history."""
-    from . import feeds, universe
+    from . import feeds, indices, universe
     try:
         bhav = universe.latest_bhav()
     except Exception:
         return
     day = pd.Timestamp(bhav["day"])
     if INDEX in frames and frames[INDEX].index[-1] < day:
-        q = feeds.PublicFeed().quotes([{"symbol": INDEX}]).get(INDEX)
-        if not q or pd.Timestamp.fromtimestamp(q.ts, clock.IST).date() != day.date():
-            return
-        frames[INDEX].loc[day] = [q.prev_close, max(q.price, q.prev_close), min(q.price, q.prev_close), q.price, 0.0]
+        bar = indices.nifty_bar(day.date())
+        if not bar:
+            q = feeds.PublicFeed().quotes([{"symbol": INDEX}]).get(INDEX)
+            if not q or pd.Timestamp.fromtimestamp(q.ts, clock.IST).date() != day.date():
+                return
+            bar = [q.prev_close, max(q.price, q.prev_close), min(q.price, q.prev_close), q.price, 0.0]
+        frames[INDEX].loc[day] = bar
     for s, f in frames.items():
         row = bhav["rows"].get(f"{s}|EQ") or bhav["rows"].get(f"{s}|BE")
         # A mismatch with yesterday's close means a split or bonus that Yahoo has
@@ -137,6 +159,7 @@ def _append_nse_day(frames: dict[str, pd.DataFrame]) -> None:
 def load_panel(symbols: list[str], years: int = 5, progress=None) -> Panel:
     frames = load([INDEX, *symbols], years, progress)
     _append_nse_day(frames)
+    _fill_index(frames)
     if INDEX not in frames:
         raise RuntimeError("Could not load NIFTY 50 history. Check your internet connection.")
     index = frames.pop(INDEX)["close"]
@@ -148,13 +171,13 @@ def load_panel(symbols: list[str], years: int = 5, progress=None) -> Panel:
 def bond_panel(symbols: list[str], sessions: int = 90) -> Panel:
     from . import universe
     history = universe.bond_history(sessions)
-    index = load([INDEX])[INDEX]["close"].iloc[-sessions:]
-    frames = {}
+    frames = load([INDEX])
     for s in symbols:
         rows = history.get(s)
         if rows:
             a = np.array(rows, dtype=float)
             frames[s] = _clean(_to_frame(a[:, 0], a[:, 1:]))
-    if not frames:
+    if len(frames) < 2:
         raise RuntimeError("No bond trades found.")
-    return panel(frames, index)
+    _fill_index(frames)
+    return panel(frames, frames.pop(INDEX)["close"].iloc[-sessions:])

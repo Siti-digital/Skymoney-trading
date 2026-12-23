@@ -25,37 +25,52 @@ class Scan:
         self.at = 0.0
 
 
+class Stopped(Exception):
+    """The user pressed Stop."""
+
+
 class Job:
     """A single background task with progress the screen can poll."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.state = {"running": False, "kind": "", "text": "", "done": 0, "total": 0, "error": "", "id": 0}
+        self.state = {"running": False, "kind": "", "text": "", "done": 0, "total": 0, "error": "", "stopped": False, "id": 0}
+        self.stopping = False
 
     def start(self, kind: str, work) -> int:
         with self.lock:
             if self.state["running"]:
                 raise RuntimeError("Something is already running. Let it finish first")
-            self.state = {"running": True, "kind": kind, "text": "Starting", "done": 0, "total": 0, "error": "", "id": self.state["id"] + 1}
+            self.state = {"running": True, "kind": kind, "text": "Starting", "done": 0, "total": 0, "error": "", "stopped": False, "id": self.state["id"] + 1}
+            self.stopping = False
 
         def body():
-            error = ""
+            error, stopped = "", False
             try:
                 work()
+            except Stopped:
+                stopped = True
             except Exception as exc:
                 import logging
                 logging.getLogger("skymoney").exception("%s failed", kind)
                 error = str(exc)[:300] or type(exc).__name__
             with self.lock:
-                self.state.update(running=False, error=error, text="")
+                self.state.update(running=False, error=error, stopped=stopped, text="")
         threading.Thread(target=body, daemon=True).start()
         return self.state["id"]
 
+    def stop(self) -> None:
+        self.stopping = True
+
     def say(self, text: str):
+        if self.stopping:
+            raise Stopped
         with self.lock:
             self.state.update(text=text, done=0, total=0)
 
     def tick(self, done: int, total: int):
+        if self.stopping:
+            raise Stopped
         with self.lock:
             self.state.update(done=done, total=total)
 
@@ -67,6 +82,7 @@ class Job:
 job = Job()
 current = Scan()
 last_backtest: dict = {}
+last_fetch: dict = {}
 notes: dict[str, dict] = {}  # AI answers by symbol
 
 
@@ -83,9 +99,17 @@ def _live_price(item, quotes, frame):
     return last, 100 * (last / prev - 1)
 
 
-def scan(segment: str, count: int, sector: str, owned: dict[str, dict]) -> None:
+def fetch_market() -> None:
+    job.say("Downloading the latest lists from NSE and AMFI")
+    report = universe.refresh(job.tick)
+    last_fetch.clear()
+    last_fetch.update(report)
+
+
+def scan(segment: str, count: int, sector: str, owned: dict[str, dict], symbol: str = "") -> None:
+    """Analyse the top `count` of a section, or one `symbol` among its neighbours."""
     job.say("Choosing the companies" if segment != "mf" else "Ranking funds against their categories")
-    items, _ = universe.pick(segment, count, sector)
+    items = universe.around(segment, symbol) if symbol else universe.pick(segment, count, sector)[0]
     if not items:
         raise RuntimeError("Nothing matches that filter")
     s = Scan()
@@ -110,13 +134,17 @@ def _scan_market(items, s: Scan, owned) -> None:
     if s.segment != "etf":
         job.say("Reading company accounts")
         s.health = fundamentals.assess_many(items, job.tick)
+        learned = {}
         for i in items:  # NSE leaves many new and tiny companies unclassified
             if i["sector"] == "Unclassified" and s.health[i["symbol"]].get("sector"):
-                i["sector"] = s.health[i["symbol"]]["sector"]
+                learned[i["symbol"]] = s.health[i["symbol"]]["sector"]
+                i["sector"] = universe.YAHOO_SECTORS.get(learned[i["symbol"]], learned[i["symbol"]])
+        universe.learn_sectors(learned)
     job.say("Running 20 strategies")
     s.signals = ensemble.build(s.panel)
     s.calib = ensemble.calibrate(s.panel, s.signals, cost_of(items[0]["kind"]))
-    quotes = feeds.quotes(items) if clock.is_session_time() or feeds.active().realtime else {}
+    # Free delayed prices arrive one stock at a time, too slowly for huge scans.
+    quotes = feeds.quotes(items) if feeds.active().realtime or (clock.is_session_time() and len(items) <= 300) else {}
     navs = funds.nav_by_isin() if s.segment == "etf" else {}
     job.say("Working out targets and stops")
     for n, item in enumerate(items):

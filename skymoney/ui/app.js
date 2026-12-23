@@ -26,7 +26,7 @@ const tone = v => v > 0 ? "up" : v < 0 ? "down" : "";
 const num = (v, cls = "") => h("span", { class: "n " + cls }, v);
 
 const S = { boot: null, state: null, view: "large", settings: {}, sel: null, rows: [], results: null, sort: ["", 0], detail: null, style: "", bt: null, seen: 0,
-  sectors: {}, scanAt: 0, btAt: 0, job: 0, form: {}, picks: {}, quoteTimer: 0 };
+  lists: {}, scanAt: 0, btAt: 0, fetchAt: 0, job: 0, shown: 0, want: "", index: null, form: {}, picks: {}, quoteTimer: 0 };
 
 async function ask(method, ...args) {
   let r;
@@ -45,29 +45,50 @@ function toast(text, kind = "info") {
 function dialog(build) { const d = $("dialog"); put(d, build(() => d.close())); if (!d.open) d.showModal(); }
 
 /* ---------- top bar and navigation ---------- */
+const IST = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+function tick() { const c = $("clock"); if (c) c.textContent = IST.format(new Date()); }
 function drawTop() {
   const s = S.state; if (!s) return;
   document.body.classList.toggle("power", s.power);
-  const cell = (label, ...kids) => h("div", { class: "cell" }, h("span", {}, label), ...kids);
-  put($("top"), 
-    h("div", { class: "brand" }, "Skymoney"),
-    cell("NIFTY 50", s.nifty ? [num(fmt(s.nifty.price)), " ", num(signed(s.nifty.day), tone(s.nifty.day))] : num("–")),
-    cell(s.market, num(s.time)),
-    h("div", { class: "cell cut", title: s.feed_error || "" }, h("span", {}, "Prices"), s.feed_error ? h("span", { class: "down" }, s.feed_label + ": problem") : s.feed_label),
-    h("div", { class: "grow" }),
-    s.money ? [cell(s.power ? "Zerodha funds" : "TEST cash", num(rs(s.money.cash))), cell("Account", num(rs(s.money.total)), !!s.money.pnl && [" ", num(signed(s.money.pnl, 0, ""), tone(s.money.pnl))])]
-      : h("span", { class: "down cut" }, s.money_error || ""),
+  const cell = (label, title, ...kids) => h("div", { class: "cell", title }, h("span", {}, label), h("div", {}, ...kids)), open = s.market === "Open";
+  put($("bar"), h("div", { class: "brand" }, "Skymoney"), h("div", { class: "clock n", id: "clock", title: "Indian Standard Time" }),
+    s.indices.map(x => h("button", { class: "cell plain", title: "Show all indices", onclick: () => go("index") }, h("span", {}, x.label), h("div", {}, num(fmt(x.price)), " ", num(signed(x.day), tone(x.day) + " day")))),
+    h("div", { class: "cell", title: "Trading hours on NSE and BSE, Monday to Friday except exchange holidays" }, h("div", { class: "market " + (open ? "open" : s.market === "Closed" ? "shut" : "") }, s.holiday ? "Closed, holiday" : s.market), h("span", {}, "Open hours 9:15 am to 3:30 pm")),
+    h("div", { class: "cell feed", title: s.feed_error || s.feed_label }, h("span", {}, "Prices"), h("div", { class: "cut" + (s.feed_error ? " down" : "") }, s.feed_error ? s.feed_label + ": problem" : s.feed_label)));
+  put($("bar-end"),
+    s.money ? cell("Account", s.power ? "Cash you can trade with in Zerodha" : "Pretend cash you can still spend", num(rs(s.money.cash))) : h("div", { class: "cell feed down cut", title: s.money_error || "" }, s.money_error || ""),
     s.power && h("button", { class: "btn bad small", disabled: s.halted, title: "Cancel open orders and block new buys", onclick: e => attempt(async () => { const r = await ask("halt"); toast(`Halted. ${r.cancelled} open orders cancelled${r.failed ? `, ${r.failed} could not be cancelled: check Kite` : ""}`, r.failed ? "bad" : "good"); poll(); }, e.target) }, s.halted ? "Halted" : "Halt trading"),
     h("div", { class: "mode", role: "group", "aria-label": "Trading mode" },
       h("button", { "aria-pressed": String(!s.power), onclick: () => s.power && setMode(false) }, "TEST"),
       h("button", { "aria-pressed": String(s.power), onclick: () => s.power || powerDialog() }, "POWER")));
+  tick();
 }
+/* Search lives outside drawTop so typing is never interrupted by a refresh. */
+const KIND = { equity: "Stock", etf: "ETF", bond: "Bond", mf: "Mutual fund", index: "Index" };
+function drawSearch() {
+  let found = [], at = -1, turn = 0, wait = 0;
+  const list = h("div", { class: "found", id: "found", role: "listbox", hidden: true });
+  const box = h("input", { type: "text", placeholder: "Search stocks, ETFs, bonds, funds, indices", "aria-label": "Search the market", role: "combobox", "aria-controls": "found", "aria-expanded": "false", autocomplete: "off", spellcheck: "false" });
+  const show = on => { list.hidden = !on; box.setAttribute("aria-expanded", String(on)); };
+  const pickOne = r => { show(false); box.value = ""; box.blur(); openFound(r); };
+  const paint = () => { put(list, found.length ? found.map((r, i) => h("button", { role: "option", "aria-selected": String(i === at), onmousedown: e => { e.preventDefault(); pickOne(r); } }, h("div", { class: "grow cut" }, h("b", {}, r.kind === "equity" || r.kind === "etf" ? r.symbol : r.name), (r.kind === "equity" || r.kind === "etf") && h("span", { class: "dim" }, "  " + r.name)), h("span", { class: "faint" }, r.kind === "equity" ? S.boot.segments[r.segment] : KIND[r.kind]), r.price !== null && num(fmt(r.price)))) : h("p", { class: "dim" }, "Nothing on NSE matches that.")); show(true); };
+  const run = async () => { const text = box.value.trim(), mine = ++turn; if (!text) return show(false); try { const r = await ask("search", text); if (mine !== turn || !box.value.trim()) return; found = r; at = r.length ? 0 : -1; paint(); } catch (e) { toast(e.message, "bad"); } };
+  box.addEventListener("input", () => { clearTimeout(wait); wait = setTimeout(run, 160); });
+  box.addEventListener("focus", () => box.value.trim() && run()); box.addEventListener("blur", () => show(false));
+  box.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (found.length) { at = (at + (e.key === "ArrowDown" ? 1 : -1) + found.length) % found.length; paint(); } }
+    else if (e.key === "Enter" && found[at] && !list.hidden) pickOne(found[at]);
+    else if (e.key === "Escape") { e.stopPropagation(); box.value = ""; show(false); box.blur(); }
+  });
+  put($("search"), box, list);
+}
+function openFound(r) { go(r.segment); r.kind === "index" ? selectIndex(r.symbol) : select(r.symbol); }
 function drawNav() {
   const item = (key, label) => h("button", { "aria-current": S.view === key ? "page" : null, onclick: () => go(key) }, label);
-  put($("nav"), ...Object.entries(S.boot.segments).map(([k, v]) => item(k, v)), h("hr"), item("portfolio", "Portfolio"), item("backtest", "Backtest"), item("settings", "Settings"));
+  put($("nav"), ...Object.entries(S.boot.segments).map(([k, v]) => item(k, v)), item("index", "Index"), h("hr"), item("portfolio", "Portfolio"), item("backtest", "Backtest"), item("settings", "Settings"));
 }
-function go(view) { S.view = view; closeSide(); drawNav(); draw(); }
-function draw() { ({ portfolio: drawPortfolio, backtest: drawBacktest, settings: drawSettings }[S.view] || drawScan)(); }
+function go(view) { S.view = view; S.sort = ["", 0]; S.shown = 0; closeSide(); drawNav(); draw(); }
+function draw() { ({ portfolio: drawPortfolio, backtest: drawBacktest, settings: drawSettings, index: drawIndex }[S.view] || drawScan)(); }
 async function setMode(on, phrase) { const r = await attempt(() => ask("power", on, phrase || "").then(() => true)); if (r) { closeSide(); S.rows = []; S.results = null; await poll(); toast(on ? "POWER mode is on. Orders you confirm use real money." : "Back in TEST mode"); draw(); } return r; }
 function powerDialog() {
   if (!S.boot.power_allowed) return toast("Real trading only works in the desktop app");
@@ -81,56 +102,132 @@ function powerDialog() {
 function cdslDialog() { dialog(close => h("div", { class: "stack" }, h("h1", {}, "Approve the sale at CDSL"), h("p", { class: "dim" }, "Selling shares from your demat needs your approval on the depository's own page. Approve it there, then place the sale again."), h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Not now"), h("button", { class: "btn main", onclick: () => { attempt(() => ask("open_link", "cdsl")); close(); } }, "Open approval page")))); }
 
 /* ---------- scan ---------- */
-function controls(key, button, onrun, note) {
-  const p = S.picks[key] ||= { count: 50, sector: "" }, out = num(p.count), range = h("input", { type: "range", min: "10", max: "200", step: "10", value: String(p.count), "aria-label": "How many to analyse", oninput: e => set(+e.target.value) });
-  const set = v => { p.count = v; range.value = v; out.textContent = v; };
-  const sector = h("select", { "aria-label": "Sector", onchange: e => p.sector = e.target.value }, h("option", { value: "" }, key === "mf" ? "All categories" : "All sectors"));
-  const fill = list => { for (const s of list) sector.append(h("option", { value: s.name, selected: s.name === p.sector }, `${s.name} (${s.count})`)); };
-  S.sectors[key] ? fill(S.sectors[key]) : ask("sectors", key).then(l => { S.sectors[key] = l; fill(l); }).catch(e => toast(e.message, "bad"));
-  return [h("div", { class: "slider" }, h("span", { class: "dim" }, "Top"), range, out), h("div", { class: "stops" }, [50, 100, 200].map(v => h("button", { class: "btn small", onclick: () => set(v) }, String(v)))), sector,
-    h("button", { class: "btn main", disabled: S.state?.job.running, onclick: e => attempt(() => onrun(p), e.target).then(poll) }, button), note];
+const SMALLEST = 10, BIGGEST_TEST = 500;
+function loadList(key) {
+  const have = S.lists[key]; if (have) return have;
+  return S.lists[key] = ask("listing", key).then(l => { S.lists[key] = l; if (S.view === key || S.view === "backtest") draw(); return l; }).catch(e => { delete S.lists[key]; toast(e.message, "bad"); });
 }
-function jobBar() { const j = S.state?.job; if (!j?.running) return null; return h("div", { class: "job" }, h("div", { class: "row" }, h("span", { class: "grow" }, j.text), j.total > 0 && num(`${j.done} of ${j.total}`, "dim")), h("div", { class: "bar" }, h("i", { style: { width: (j.total ? 100 * j.done / j.total : 4) + "%" } }))); }
+const listOf = key => { const l = loadList(key); return l?.rows ? l : null; };
+const waitTime = n => { const m = n * .4 / 60; return m < 1.5 ? "about a minute" : `about ${Math.round(m)} minutes`; };
+function controls(key, button, onrun, cap = Infinity) {
+  const p = S.picks[key] ||= { count: 50, sector: "" }, list = listOf(key), groups = {};
+  for (const r of list?.rows || []) groups[r.sector] = (groups[r.sector] || 0) + 1;
+  if (p.sector && list && !groups[p.sector]) p.sector = "";
+  const total = list ? (p.sector ? groups[p.sector] : list.rows.length) : 0, most = Math.min(total || 200, cap), least = Math.min(SMALLEST, most);
+  const clamp = v => Math.max(least, Math.min(most, Math.round(v) || least)), box = h("input", { type: "number", min: String(least), max: String(most), step: "1", value: String(clamp(p.count)), "aria-label": "How many to analyse" });
+  const note = h("span", { class: "faint" }), say = () => { const n = clamp(p.count); set.disabled = Number(box.value) === n; note.textContent = !list ? "Loading the list…" : `of ${fmt(most, 0)}` + (n > 200 && key !== "bond" ? `, ${waitTime(n)} the first time` : ""); };
+  const commit = () => { const asked = Number(box.value), v = clamp(asked); p.count = v; box.value = v; say(); if (asked !== v) toast(asked > v ? `${fmt(v, 0)} is the most available here` : `${v} is the fewest: stocks are judged against each other`); };
+  const set = h("button", { class: "btn small", title: "Use this number", onclick: commit }, "Set"), step = d => { const now = Number(box.value) || 0; box.value = clamp(d > 0 ? Math.floor(now / 10) * 10 + 10 : Math.ceil(now / 10) * 10 - 10); say(); };
+  box.addEventListener("input", say); box.addEventListener("keydown", e => { if (e.key === "Enter") commit(); if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(e.key === "ArrowUp" ? 1 : -1); } }); say();
+  const sector = h("select", { "aria-label": "Sector", onchange: e => { p.sector = e.target.value; S.shown = 0; draw(); } }, h("option", { value: "" }, key === "mf" ? "All categories" : "All sectors"), Object.entries(groups).sort((a, b) => b[1] - a[1]).map(([name, n]) => h("option", { value: name, selected: name === p.sector }, `${name} (${n})`)));
+  return [h("div", { class: "count" }, h("span", { class: "dim" }, "Top"), h("div", { class: "spin" }, box, h("div", {}, h("button", { "aria-label": "10 more", onclick: () => step(1) }, "▲"), h("button", { "aria-label": "10 fewer", onclick: () => step(-1) }, "▼"))), set, note), sector,
+    h("button", { class: "btn main", disabled: S.state?.job.running || !list, onclick: e => { if (Number(box.value) !== p.count) commit(); attempt(() => onrun(p), e.target).then(poll); } }, button)];
+}
+const fetchButton = () => h("button", { class: "btn", disabled: S.state?.job.running, title: "Download the latest stock lists and find new or removed names", onclick: e => attempt(() => ask("fetch_market"), e.target).then(poll) }, "Fetch market");
+function fetchDialog(r) {
+  const when = new Date(r.since * 1000).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }), changed = r.sections.filter(x => x.added.length || x.left.length);
+  const names = (label, list, cls) => list.length > 0 && h("p", {}, h("span", { class: cls }, `${label}: `), h("span", { class: "dim" }, list.slice(0, 25).map(x => x.symbol.startsWith("MF") && /\d$/.test(x.symbol) ? x.name : x.symbol).join(", ") + (list.length > 25 ? ` and ${list.length - 25} more` : "")));
+  dialog(close => h("div", { class: "stack" }, h("h1", {}, "Market lists are up to date"), h("p", { class: "dim" }, changed.length ? `Changes since ${when}, using prices of ${r.day}.` : `Nothing has joined or left since ${when}. Prices are of ${r.day}.`),
+    h("div", { class: "report" }, table([["Section"], ["Before", 1], ["Now", 1], ["Joined", 1], ["Left", 1]], r.sections.map(x => h("tr", {}, h("td", {}, x.label), [[x.before], [x.now], [x.added.length, x.added.length ? "up" : "faint"], [x.left.length, x.left.length ? "down" : "faint"]].map(([v, c]) => h("td", { class: "r" }, num(fmt(v, 0), c)))))),
+      changed.map(x => h("details", {}, h("summary", {}, x.label), names("Joined", x.added, "up"), names("Left", x.left, "down")))),
+    r.failed > 0 && h("p", { class: "note warn" }, "Some lists could not be downloaded, so an older copy is still in use. Try again later."),
+    h("p", { class: "faint" }, "A new IPO appears here on the evening of its first trading day. Large cap is always the 100 biggest companies and mid cap the next 150, so a newcomer pushes another company down."),
+    h("div", { class: "foot" }, h("button", { class: "btn main", onclick: close }, "Done"))));
+}
+function jobBar() { const j = S.state?.job; if (!j?.running) return null; return h("div", { class: "job" }, h("div", { class: "row" }, h("span", { class: "grow" }, j.text), j.total > 0 && num(`${fmt(j.done, 0)} of ${fmt(j.total, 0)}`, "dim"), h("button", { class: "btn small", onclick: e => { e.target.disabled = true; e.target.textContent = "Stopping…"; ask("stop_job"); } }, "Stop")), h("div", { class: "bar" }, h("i", { style: { width: (j.total ? 100 * j.done / j.total : 4) + "%" } }))); }
 function voteBar(r, wide) {
   const part = (v, cls) => v > 0 && h("i", { class: cls, style: { flex: String(v) } });
   return h("div", { class: "vote" + (wide ? " wide" : "") }, h("div", { class: "track" }, part(r.buy, "i-up"), part(r.hold, "i-flat"), part(r.sell, "i-down")),
     h("div", { class: "row n" }, h("span", { class: "up" }, `Buy ${r.buy}%`), r.hold !== null && h("span", { class: "dim" }, `Hold ${r.hold}%`), h("span", { class: "grow" }), h("span", { class: "down" }, `Sell ${r.sell}%`)));
 }
 const INTRO = {
-  large: "The 100 largest listed companies.", mid: "The 150 companies after the largest 100.", small: "The next 250 companies by size.",
+  large: "The 100 largest companies on NSE by market value, largest first.", mid: "The 150 companies after the largest 100.", small: "Every other company on NSE, largest first. Those far down the list are tiny and hard to sell.",
   penny: "Shares under your penny price, ranked by how much money trades in them. Many are cheap for good reason, and some are manipulated.",
   etf: "Exchange-traded funds, ranked by trading value. Also checks whether each trades above or below what it holds.",
   bond: "Government and sovereign gold bonds that trade on NSE, judged on yield against similar bonds.",
   mf: "Direct growth plans, ranked against their own category.", new: "Companies listed in the past year, including demergers. Short history means weaker signals.",
 };
+/* Rows arrive in blocks as you scroll: a section can hold thousands. */
+const BLOCK = 120;
+function rowsInto(body, scroller, rows, make) {
+  let n = 0; const add = upto => { if (n >= rows.length) return; const part = rows.slice(n, upto); body.append(...part.map(make)); n += part.length; S.shown = n; };
+  add(Math.max(BLOCK, S.shown)); scroller.addEventListener("scroll", () => { if (scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - 900) add(n + BLOCK); }, { passive: true });
+}
+function sorted(rows, val) {
+  const [k, dir] = S.sort; if (!k) return rows;
+  const blank = v => v === null || v === undefined || v === "";
+  return [...rows].sort((a, b) => { const x = val(a, k), y = val(b, k); if (blank(x) || blank(y)) return blank(x) - blank(y); return (typeof x === "string" ? x.localeCompare(String(y)) : x - y) * dir; });
+}
+function heads(cols) { const [sk, dir] = S.sort; return h("thead", {}, h("tr", {}, cols.map(([label, k, right, wide]) => h("th", { class: (right ? "r " : "") + (wide ? "wide-only" : "") }, k ? h("button", { onclick: () => { S.sort = [k, sk === k ? -dir : k === "name" ? 1 : -1]; draw(); } }, label + (sk === k ? dir > 0 ? " ↑" : " ↓" : "")) : label)))); }
 function drawScan() {
-  const key = S.view, mine = S.results?.segment === key, income = key === "bond" || key === "mf";
-  const top = h("div", { class: "head" }, h("h1", {}, S.boot.segments[key]), controls(key, "Analyse", p => ask("scan", key, p.count, p.sector)));
-  if (!mine || !S.rows.length) return put($("main"), ...[top, jobBar(), h("div", { class: "empty" }, h("h1", {}, S.boot.segments[key]), h("p", {}, INTRO[key]), h("p", {}, "Choose how many to check and, if you like, one sector. Skymoney reads each company's accounts, runs 20 strategies on five years of prices, then suggests a target, stop loss and holding time."))].filter(Boolean));
+  const key = S.view, income = key === "bond" || key === "mf", list = listOf(key), main = $("main"), keep = main.dataset.view === key ? main.querySelector(".scroll")?.scrollTop || 0 : 0, sector = S.picks[key]?.sector;
+  const top = h("div", { class: "head" }, h("h1", {}, S.boot.segments[key]), controls(key, "Analyse", p => ask("scan", key, p.count, p.sector)), h("div", { class: "grow" }), fetchButton());
+  main.dataset.view = key; const fits = r => !sector || r.sector === sector, done = S.results?.segment === key ? S.rows.filter(fits) : [], seen = new Set(done.map(r => r.symbol)), rest = (list?.rows || []).filter(r => fits(r) && !seen.has(r.symbol));
+  if (!list && !done.length) return put(main, top, jobBar(), h("div", { class: "empty" }, h("p", {}, "Loading the list…")));
   const cols = income ? [["Name", "name"], ["Verdict", "action"], ["Price", "price", 1], ["Score", "buy"], ["Why", "", 0, 1]]
     : [["Name", "name"], ["Verdict", "action"], ["Price", "price", 1], ["Day", "day", 1, 1], ["60 days", "", 0, 1], ["Business", "health_score"], ["Votes", "buy"], ["Past hit rate", "hit", 1, 1], ["Target", "gain", 1], ["Stop", "risk", 1], ["Hold", "days", 1, 1]];
-  const val = (r, k) => k === "gain" ? r.plan?.gain_pct : k === "risk" ? r.plan?.risk_pct : k === "days" ? r.plan?.days : r[k];
-  let rows = [...S.rows]; const [sk, dir] = S.sort;
-  if (sk) rows.sort((a, b) => { const x = val(a, sk) ?? -1e9, y = val(b, sk) ?? -1e9; return (typeof x === "string" ? String(x).localeCompare(String(y)) : x - y) * dir; });
-  const body = rows.map(r => h("tr", { class: "pick", tabindex: "0", "data-symbol": r.symbol, "aria-selected": String(S.sel === r.symbol), onclick: () => select(r.symbol), onkeydown: e => e.key === "Enter" && select(r.symbol) },
+  const val = (r, k) => k === "gain" ? r.plan?.gain_pct : k === "risk" ? r.plan?.risk_pct : k === "days" ? r.plan?.days : k === "name" && !income ? r.symbol : r[k];
+  const make = r => h("tr", { class: "pick" + (r.action ? "" : " raw"), tabindex: "0", "data-symbol": r.symbol, "aria-selected": String(S.sel === r.symbol), onclick: () => select(r.symbol), onkeydown: e => e.key === "Enter" && select(r.symbol) },
     h("td", { class: "name" }, h("div", {}, h("b", {}, income ? r.name : r.symbol), r.owned && h("span", { class: "dim" }, "  owned")), h("div", { class: "faint" }, income ? r.sector : r.name)),
-    h("td", {}, h("span", { class: "act " + r.action.split(" ")[0] }, r.action[0] + r.action.slice(1).toLowerCase())), h("td", { class: "r" }, num(fmt(r.price))),
-    income ? [h("td", {}, voteBar(r)), h("td", { class: "dim wide-only" }, h("div", { class: "cut", style: { maxWidth: "430px" } }, r.notes[0]))]
-      : [h("td", { class: "r wide-only" }, num(signed(r.day), tone(r.day))), h("td", { class: "wide-only" }, spark(r.spark)), h("td", {}, r.health, r.health_score !== null && [" ", num(r.health_score, "faint")]), h("td", {}, voteBar(r)),
+    h("td", {}, r.action && h("span", { class: "act " + r.action.split(" ")[0] }, r.action[0] + r.action.slice(1).toLowerCase())), h("td", { class: "r" }, num(fmt(r.price))),
+    income ? [h("td", {}, r.action && voteBar(r)), h("td", { class: "dim wide-only" }, r.action && h("div", { class: "cut", style: { maxWidth: "430px" } }, r.notes[0]))]
+      : [h("td", { class: "r wide-only" }, num(signed(r.day), tone(r.day))), !r.action ? [h("td", { class: "wide-only" }), h("td"), h("td"), h("td", { class: "wide-only" }), h("td"), h("td"), h("td", { class: "wide-only" })] : [h("td", { class: "wide-only" }, spark(r.spark)), h("td", {}, r.health, r.health_score !== null && [" ", num(r.health_score, "faint")]), h("td", {}, voteBar(r)),
         h("td", { class: "r wide-only", title: `${r.base}% on average for this group` }, num(fmt(r.hit, 0) + "%")), h("td", { class: "r" }, r.plan ? [num(fmt(r.plan.target)), h("div", { class: "faint n" }, "+" + fmt(r.plan.gain_pct, 1) + "%")] : "–"),
-        h("td", { class: "r" }, r.plan ? [num(fmt(r.plan.stop)), h("div", { class: "faint n" }, "−" + fmt(r.plan.risk_pct, 1) + "%")] : "–"), h("td", { class: "r wide-only" }, r.plan ? [num(r.plan.max_days === 1 ? "Today" : `~${r.plan.days} days`), h("div", { class: "faint" }, r.plan.label)] : "–")]));
-  const count = a => S.rows.filter(r => r.action === a).length;
-  put($("main"), ...[top, jobBar(), h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, cols.map(([label, k, right, wide]) => h("th", { class: (right ? "r " : "") + (wide ? "wide-only" : "") }, k ? h("button", { onclick: () => { S.sort = [k, sk === k ? -dir : k === "name" ? 1 : -1]; drawScan(); } }, label + (sk === k ? dir > 0 ? " ↑" : " ↓" : "")) : label)))), h("tbody", {}, body)),
-    h("p", { class: "pad faint" }, income ? `${S.rows.length} checked. ${key === "mf" ? "Scores rest on past returns against similar funds, and past winners often fade. Do not put everything into one hot sector." : "Yields are estimates: check the exact maturity date before buying."}` : `${S.rows.length} checked: ${count("BUY")} buy, ${count("WATCH")} watch, ${count("AVOID")} avoid. Prices to ${S.results.day}. "Votes" is the share of strategies on each side. "Past hit rate" is how often similar votes made money over the next 10 trading days, after costs.`))].filter(Boolean));
+        h("td", { class: "r" }, r.plan ? [num(fmt(r.plan.stop)), h("div", { class: "faint n" }, "−" + fmt(r.plan.risk_pct, 1) + "%")] : "–"), h("td", { class: "r wide-only" }, r.plan ? [num(r.plan.max_days === 1 ? "Today" : `~${r.plan.days} days`), h("div", { class: "faint" }, r.plan.label)] : "–")]]);
+  const count = a => done.filter(r => r.action === a).length, body = h("tbody"), scroll = h("div", { class: "scroll" }, h("table", {}, heads(cols), body));
+  const about = done.length ? `${fmt(done.length, 0)} analysed${rest.length ? `, ${fmt(rest.length, 0)} not analysed yet` : ""}. ` + (income ? key === "mf" ? "Scores rest on past returns against similar funds, and past winners often fade. Do not put everything into one hot sector." : "Yields are estimates: check the exact maturity date before buying." : `${count("BUY")} buy, ${count("WATCH")} watch, ${count("AVOID")} avoid. Prices to ${S.results.day}. "Votes" is the share of strategies on each side. "Past hit rate" is how often similar votes made money over the next 10 trading days, after costs.`)
+    : `${INTRO[key]} Prices are the close of ${list.day}. Press Analyse for verdicts, targets and stop losses.`;
+  put(main, top, jobBar(), h("p", { class: "about dim" }, about), scroll);
+  rowsInto(body, scroll, sorted([...done, ...rest], val), make); scroll.scrollTop = keep;
+}
+
+/* ---------- indices ---------- */
+async function drawIndex() {
+  const main = $("main"), stale = !S.index || Date.now() - S.index.at > (S.state?.realtime ? 5000 : 60000);
+  if (main.dataset.view !== "index") put(main, h("div", { class: "head" }, h("h1", {}, "Index")), h("div", { class: "empty" }, h("p", {}, "Loading the indices…")));
+  main.dataset.view = "index";
+  if (stale) { const rows = await attempt(() => ask("indices")); if (!rows) return; S.index = { rows, at: Date.now() }; if (S.view !== "index") return; }
+  const p = S.picks.index ||= { sector: "" }, all = S.index.rows, groups = [...new Set(all.map(r => r.sector))], rows = all.filter(r => !p.sector || r.sector === p.sector), keep = main.querySelector(".scroll")?.scrollTop || 0;
+  const cols = [["Index", "name"], ["Type", "sector", 0, 1], ["Value", "price", 1], ["Day", "day", 1], ["P/E", "pe", 1, 1], ["P/B", "pb", 1, 1], ["Dividend yield", "dy", 1, 1], ["Updated", "at", 1]], body = h("tbody"), cell = (v, cls) => h("td", { class: "r" + (cls || "") }, v);
+  const make = r => h("tr", { class: "pick", tabindex: "0", "data-symbol": r.symbol, "aria-selected": String(S.sel === r.symbol), onclick: () => selectIndex(r.symbol), onkeydown: e => e.key === "Enter" && selectIndex(r.symbol) }, h("td", { class: "name long" }, h("b", {}, r.name)), h("td", { class: "dim wide-only" }, r.sector), cell(num(fmt(r.price))), cell(num(signed(r.day), tone(r.day))), cell(num(r.pe ? fmt(r.pe) : ""), " wide-only"), cell(num(r.pb ? fmt(r.pb) : ""), " wide-only"), cell(num(r.dy ? fmt(r.dy) + "%" : ""), " wide-only"), cell(num(r.at, "faint")));
+  const scroll = h("div", { class: "scroll" }, h("table", {}, heads(cols), body));
+  put(main, h("div", { class: "head" }, h("h1", {}, "Index"), h("select", { "aria-label": "Type", onchange: e => { p.sector = e.target.value; drawIndex(); } }, h("option", { value: "" }, `All types (${all.length})`), groups.map(g => h("option", { value: g, selected: g === p.sector }, g)))),
+    h("p", { class: "about dim" }, "Every index NSE publishes, plus the main BSE ones. The well-known ones update through the day. The rest show their last close."), scroll);
+  S.shown = rows.length; rowsInto(body, scroll, sorted(rows, (r, k) => r[k]), make); scroll.scrollTop = keep;
+}
+async function selectIndex(name) {
+  S.sel = name; S.detail = null; clearInterval(S.quoteTimer);
+  const d = await attempt(() => ask("index_detail", name)); if (!d || S.sel !== name) return;
+  if (!S.index) { const rows = await attempt(() => ask("indices")); if (!rows || S.sel !== name) return; S.index = { rows, at: Date.now() }; }
+  const r = S.index.rows.find(x => x.symbol === name); if (!r) return toast("No recent value for that index", "bad");
+  document.querySelectorAll("tr.pick").forEach(t => t.setAttribute("aria-selected", String(t.dataset.symbol === name)));
+  const side = $("side"); side.hidden = false; document.body.classList.add("open");
+  put(side, h("section", { class: "title" }, h("div", { class: "row" }, h("div", { class: "grow" }, h("h1", { class: "cut" }, r.name), h("div", { class: "dim" }, `${r.exchange}, ${r.sector.toLowerCase()}`)), closeButton()), h("div", { class: "row" }, num(fmt(r.price)), num(signed(r.day), tone(r.day)), num(r.at, "faint"))),
+    d.candles.length > 5 && h("section", {}, h("h2", {}, "Past year"), candleChart(d.candles, null, null)),
+    (r.pe || r.pb || r.dy) && h("section", {}, h("dl", { class: "facts" }, fact("P/E", r.pe ? fmt(r.pe) : "–"), fact("P/B", r.pb ? fmt(r.pb) : "–"), fact("Dividend yield", r.dy ? fmt(r.dy) + "%" : "–"))),
+    h("section", {}, h("p", { class: "note" }, "An index is a measure of the market, so it cannot be bought itself." + (d.etfs.length ? " These ETFs follow it:" : "")), d.etfs.map(x => h("button", { class: "link left", onclick: () => openFound({ segment: "etf", kind: "etf", symbol: x.symbol }) }, `${x.symbol}, ${x.name}`))));
+  side.scrollTop = 0;
 }
 
 /* ---------- detail ---------- */
 function closeSide() { S.sel = null; S.detail = null; $("side").hidden = true; document.body.classList.remove("open"); clearInterval(S.quoteTimer); }
 async function select(symbol) {
   S.sel = symbol; S.form = {}; document.querySelectorAll("tr.pick").forEach(t => t.setAttribute("aria-selected", String(t.dataset.symbol === symbol)));
+  if (!(S.results?.segment === S.view && S.rows.some(r => r.symbol === symbol))) return drawPreview(symbol);
   const d = await attempt(() => ask("detail", symbol)); if (!d || S.sel !== symbol) return;
   S.detail = d; S.style = d.row.plan?.style || Object.keys(d.plans || {})[0] || ""; drawSide(); $("side").scrollTop = 0;
   clearInterval(S.quoteTimer); S.quoteTimer = setInterval(() => S.state?.realtime && liveQuote(symbol), 3000); if (S.state?.realtime) liveQuote(symbol);
+}
+const closeButton = () => h("button", { class: "btn small", "aria-label": "Close details", onclick: () => { closeSide(); draw(); } }, "✕");
+/* Something picked before it has been analysed: show the basics and say what to do. */
+async function drawPreview(symbol) {
+  S.detail = null; S.style = ""; clearInterval(S.quoteTimer); const segment = S.view, d = await attempt(() => ask("preview", symbol)); if (!d || S.sel !== symbol) return;
+  const r = { ...d.row, plan: null }, side = $("side"), stock = r.kind === "equity" || r.kind === "etf", busy = S.state.job.running; side.hidden = false; document.body.classList.add("open");
+  put(side, h("section", { class: "title" }, h("div", { class: "row" }, h("div", { class: "grow" }, h("h1", { class: "cut" }, stock ? r.symbol : r.name), h("div", { class: "dim cut" }, `${stock ? r.name + ", " : ""}${r.sector}`)), r.kind === "equity" && h("button", { class: "link", onclick: () => attempt(() => ask("open_link", "screener", r.symbol)) }, "Screener"), closeButton()), h("div", { class: "row", id: "live" }, num(fmt(r.price)), r.day !== null && num(signed(r.day), tone(r.day)))),
+    h("section", {}, h("p", { class: "note warn" }, `Not analysed yet. Press Analyse at the top for the detailed view: verdict, buy and sell votes${stock ? ", target, stop loss and holding time" : ""}.`), h("div", { class: "row" }, h("span", { class: "dim grow" }, "Or check just this one. It is judged beside the 29 nearest it in rank."), h("button", { class: "btn main", disabled: busy, onclick: e => attempt(async () => { await ask("analyse_one", segment, symbol); S.want = symbol; }, e.target).then(poll) }, "Analyse this"))),
+    d.candles.length > 5 && h("section", {}, h("h2", {}, "Past year"), candleChart(d.candles, null, null)),
+    h("section", {}, h("dl", { class: "facts" }, r.mcap > 0 && fact("Market value", "₹" + short(r.mcap)), r.kind !== "mf" && fact("Traded that day", "₹" + short(r.turnover)), fact("Type", KIND[r.kind]), r.listed && fact("Listed", r.listed))), orderForm(r, null));
+  side.scrollTop = 0; S.quoteTimer = setInterval(() => S.state?.realtime && liveQuote(symbol), 3000); if (S.state?.realtime) liveQuote(symbol);
 }
 async function liveQuote(symbol) {
   const box = $("live"); if (!box || S.sel !== symbol) return;
@@ -142,7 +239,7 @@ const fact = (k, v, cls = "") => h("div", {}, h("dt", {}, k), h("dd", { class: "
 function drawSide() {
   const d = S.detail, r = d.row, p = d.plans?.[S.style], side = $("side"); side.hidden = false; document.body.classList.add("open");
   const out = [h("section", { class: "title" }, h("div", { class: "row" }, h("div", { class: "grow" }, h("h1", { class: "cut" }, r.kind === "equity" || r.kind === "etf" ? r.symbol : r.name), h("div", { class: "dim cut" }, `${r.kind === "equity" || r.kind === "etf" ? r.name + ", " : ""}${r.sector}`)),
-    r.kind === "equity" && h("button", { class: "link", onclick: () => attempt(() => ask("open_link", "screener", r.symbol)) }, "Screener"), h("button", { class: "btn small", "aria-label": "Close details", onclick: () => { closeSide(); draw(); } }, "✕")), h("div", { class: "row", id: "live" }, num(fmt(r.price)), r.day !== null && num(signed(r.day), tone(r.day)))),
+    r.kind === "equity" && h("button", { class: "link", onclick: () => attempt(() => ask("open_link", "screener", r.symbol)) }, "Screener"), closeButton()), h("div", { class: "row", id: "live" }, num(fmt(r.price)), r.day !== null && num(signed(r.day), tone(r.day)))),
   h("section", {}, h("div", { class: "row" }, h("span", { class: "act " + r.action.split(" ")[0], style: { fontSize: "18px" } }, r.action[0] + r.action.slice(1).toLowerCase()), h("span", { class: "grow dim" }, r.action_why)), voteBar(r, true),
     d.edge && h("p", { class: "note" }, `Similar votes made money ${fmt(d.edge.hit, 0)}% of the time over the next 10 trading days, against ${fmt(d.edge.base, 0)}% for this group overall. Average result ${signed(d.edge.mean)} after costs.`),
     (r.notes || []).map(t => h("p", { class: "note" }, t)), r.warnings.map(t => h("p", { class: "note warn" }, t)))];
@@ -178,7 +275,7 @@ function orderForm(r, p) {
     const n = Number(qty.value); if (!(n > 0)) throw new Error("Enter a quantity");
     const args = [r.symbol, f.side, n, f.type, f.type === "LIMIT" ? v("limit") : null, buy && S.style === "intraday" && !plain ? "MIS" : own && !buy ? own.product || "CNC" : "CNC", buy && !plain ? v("stop") || null : null, buy && !plain ? v("target") || null : null];
     if (power) return liveDialog(await ask("prepare_order", ...args));
-    await ask("test_order", ...args); toast(`TEST order placed. It fills on the next fresh ${plain ? "daily price" : "price"}${S.state.market === "Session hours" ? "" : ", once the market opens"}.`, "good"); f.qty = undefined; poll();
+    await ask("test_order", ...args); toast(`TEST order placed. It fills on the next fresh ${plain ? "daily price" : "price"}${S.state.market === "Open" ? "" : ", once the market opens"}.`, "good"); f.qty = undefined; poll();
   }, e.target);
   const change = () => { const form = orderForm(r, p); box.replaceWith(form); };
   const box = h("section", {}, h("div", { class: "row" }, h("h2", { class: "grow" }, power ? "Real order" : "TEST order"), h("div", { class: "tabs", style: { width: "150px" } }, ["BUY", "SELL"].map(x => h("button", { "aria-pressed": String(f.side === x), onclick: () => { f.side = x; f.qty = undefined; change(); } }, x === "BUY" ? "Buy" : "Sell")))),
@@ -229,7 +326,7 @@ function drawBacktest() {
   const p = S.picks.bt ||= { seg: "large", o: { enter: 70, max_positions: 10, stop_atr: 2.5, target_r: 2, max_days: 30, risk_pct: 1 } }, b = S.bt;
   const seg = h("select", { "aria-label": "Section", onchange: e => { p.seg = e.target.value; drawBacktest(); } }, ["large", "mid", "small", "penny", "etf"].map(k => h("option", { value: k, selected: k === p.seg }, S.boot.segments[k])));
   const opt = (k, label, step) => h("label", { class: "field" }, label, h("input", { type: "number", step: String(step), value: String(p.o[k]), style: { width: "104px" }, oninput: e => p.o[k] = Number(e.target.value) }));
-  const top = h("div", { class: "head" }, h("h1", {}, "Backtest"), seg, controls(p.seg, "Run test", x => ask("backtest", p.seg, x.count, x.sector, { ...p.o, enter: p.o.enter / 100 })));
+  const top = h("div", { class: "head" }, h("h1", {}, "Backtest"), seg, controls(p.seg, "Run test", x => ask("backtest", p.seg, x.count, x.sector, { ...p.o, enter: p.o.enter / 100 }), BIGGEST_TEST));
   const rules = h("div", { class: "head" }, opt("enter", "Buy votes from, %", 1), opt("max_positions", "Positions at once", 1), opt("risk_pct", "Risk per trade, %", .1), opt("stop_atr", "Stop, in ATRs", .1), opt("target_r", "Target, times risk", .1), opt("max_days", "Longest hold, days", 1));
   const out = [top, rules, jobBar()];
   if (!b) out.push(h("div", { class: "empty" }, h("h1", {}, "Test before you trust"), h("p", {}, "Replays about four years, one day at a time, buying at the next morning's price with every tax and fee included. The combined engine runs first, then all 20 strategies alone, so you can see which ones earned their place.")));
@@ -249,7 +346,7 @@ function drawBacktest() {
 
 /* ---------- settings ---------- */
 function drawSettings() {
-  const c = S.state.connections, v = S.settings, save = (k, val) => attempt(async () => { S.settings = await ask("save_settings", { [k]: val }); toast("Saved", "good"); await poll(); }).then(drawSettings);
+  const c = S.state.connections, v = S.settings, save = (k, val) => attempt(async () => { S.settings = await ask("save_settings", { [k]: val }); if (["penny_price", "new_listing_days"].includes(k)) S.lists = {}; toast("Saved", "good"); await poll(); }).then(drawSettings);
   const line = (title, note, ...kids) => h("div", { class: "line" }, h("div", {}, h("div", {}, title), note && h("p", {}, note)), h("div", { class: "row" }, kids));
   const number = (k, title, note) => line(title, note, h("input", { type: "number", step: "any", value: String(v[k]), "aria-label": title, class: "grow", onchange: e => save(k, Number(e.target.value)) }));
   const key = (name, title, note) => { const box = h("input", { type: "password", autocomplete: "off", spellcheck: "false", class: "grow", "aria-label": title, placeholder: "Paste here" }); return line(title, note, box, h("button", { class: "btn small", onclick: e => attempt(async () => { await ask("save_key", name, box.value); box.value = ""; toast("Saved", "good"); await poll(); drawSettings(); }, e.target) }, "Save")); };
@@ -258,11 +355,18 @@ function drawSettings() {
   const link = (kind, text) => h("button", { class: "link", onclick: () => attempt(() => ask("open_link", kind)) }, text);
   const old = $("main").querySelector(".scroll")?.scrollTop || 0;
   put($("main"), h("div", { class: "head" }, h("h1", {}, "Settings")), h("div", { class: "scroll pad" }, h("div", { class: "settings" },
-    h("div", { class: "block" }, h("h2", {}, "Live prices"), h("div", { class: "tabs" }, [["public", "Public, 15 min late"], ["upstox", "Upstox"], ["kite", "Zerodha Kite"]].map(([k, l]) => h("button", { "aria-pressed": String(v.feed === k), onclick: () => save("feed", k) }, l))), h("p", { class: "dim" }, "Switch any time. Upstox prices are free. Kite prices need the paid Connect plan (₹500 a month).")),
+    h("div", { class: "block" }, h("h2", {}, "Live prices"), h("div", { class: "tabs" }, [["public", "Public, 15 min late"], ["upstox", "Upstox"], ["kite", "Zerodha Kite"]].map(([k, l]) => h("button", { "aria-pressed": String(v.feed === k), onclick: () => save("feed", k) }, l))), h("p", { class: "dim" }, "Switch any time. Upstox and Kite are both live, with no 15-minute delay. Upstox is free. Kite prices need the paid Connect plan (₹500 a month).")),
     h("div", { class: "block" }, h("h2", {}, "Upstox"), c.upstox ? line("Connected", c.upstox_days !== null ? `Token expires in ${c.upstox_days} days. It can read prices but cannot trade.` : "Read-only token saved", h("button", { class: "btn", onclick: () => attempt(() => ask("forget_key", "upstox_token")).then(poll).then(async () => { S.settings = (await ask("boot")).settings; drawSettings(); }) }, "Remove")) :
       [h("ol", {}, h("li", {}, "Open a free Upstox account if you do not have one. ", link("upstox_signup", "Upstox sign-up")), h("li", {}, "Go to ", link("upstox_token", "your Upstox developer page"), ", open the Analytics tab and choose Generate Token."), h("li", {}, "Paste the token below. It lasts a year and cannot place orders.")), key("upstox_token", "Analytics token")]),
     h("div", { class: "block" }, h("h2", {}, "Zerodha"), c.kite ? line("Signed in", "Zerodha ends every session at 6 am, so you sign in once a day.", h("button", { class: "btn", onclick: () => attempt(() => ask("forget_key", "kite")).then(poll).then(drawSettings) }, "Disconnect")) : c.kite_keys ? line("Sign in for today", c.login.state === "idle" ? "Opens Zerodha's own page in your browser." : c.login.message, h("button", { class: "btn main", onclick: e => attempt(() => ask("kite_login"), e.target).then(poll).then(drawSettings) }, "Sign in"), h("button", { class: "btn small", onclick: () => attempt(() => ask("forget_key", "kite")).then(poll).then(drawSettings) }, "Remove keys")) :
       [h("ol", {}, h("li", {}, "At ", link("kite_apps", "developers.kite.trade"), ", create an app of type Personal (free)."), h("li", {}, "Set its redirect URL to ", h("code", {}, c.callback)), h("li", {}, "Add your static IP to your Kite developer profile. Zerodha refuses orders from any other address."), h("li", {}, "Paste the key and secret below. Never paste your Zerodha password or PIN here.")), key("kite_api_key", "API key"), key("kite_api_secret", "API secret")], !c.vault && h("p", { class: "note warn" }, "This computer has no secure key store, so keys are forgotten when you close the app.")),
+    h("div", { class: "block" }, h("h2", {}, "Live prices from Zerodha (Kite Connect)"), v.feed === "kite" ? h("p", { class: "note" }, c.kite ? "On. Prices come live from Zerodha." : "Chosen, but you are not signed in today. Sign in under Zerodha above.") :
+      h("ol", { class: "steps" }, [
+        [false, ["At ", link("kite_apps", "developers.kite.trade"), ", get the Connect plan (₹500 a month). If your Personal app has no option to change its type, create a new app of type Connect. Use the redirect URL ", h("code", {}, c.callback), " and leave the postback URL empty."]],
+        [c.kite_keys, ["Save the Connect app's API key and secret under Zerodha above. If Personal keys are saved there, remove them first. The Connect key also handles your orders and funds."]],
+        [c.kite, ["Sign in under Zerodha above. This is needed once each trading day."]],
+        [false, ["Press the button below. Skymoney checks that your key really has prices, and keeps your current source if it does not."]]].map(([ok, text]) => h("li", { class: ok ? "done" : "" }, text, ok && h("span", { class: "up" }, "  Done"))))
+      , v.feed !== "kite" && h("div", {}, h("button", { class: "btn main", disabled: !c.kite, onclick: () => save("feed", "kite") }, "Use Zerodha Kite prices")), h("p", { class: "faint" }, "You still confirm every real order yourself: Skymoney does not trade on its own.")),
     h("div", { class: "block" }, h("h2", {}, "Risk"), number("risk_per_trade_pct", "Risk per trade, %", "What you lose of your account if a stop loss is hit"), number("max_position_pct", "Largest position, %", "Most of your account in one stock"), number("max_open_positions", "Most positions at once"), number("min_buy_pct", "Buy votes needed, %", "Below this the verdict is Watch"), number("slippage_bps", "Slippage, basis points", "How much worse than the quoted price you expect to trade")),
     h("div", { class: "block" }, h("h2", {}, "POWER limits"), number("power_max_order", "Largest real order, ₹"), number("power_max_daily_orders", "Real orders a day"), number("power_max_daily_loss", "Daily loss limit, ₹", "Buying stops for the day once you are down this much. Selling always works")),
     h("div", { class: "block" }, h("h2", {}, "Sections"), number("penny_price", "Penny stock price, ₹", "Shares below this price"), number("new_listing_days", "New arrival age, days")),
@@ -280,19 +384,25 @@ function poll() {
       const was = S.state, s = S.state = await ask("state", S.seen);
       for (const n of s.notices) { S.seen = Math.max(S.seen, n.id); toast(n.text, n.tone); if (S.view === "portfolio") drawPortfolio(); }
       drawTop();
-      if (s.job.error && s.job.id !== S.job && !s.job.running) { S.job = s.job.id; toast(s.job.error, "bad"); }
+      if (s.job.error && s.job.id !== S.job && !s.job.running) { S.job = s.job.id; S.want = ""; toast(s.job.error, "bad"); }
+      if (s.job.stopped && s.job.id !== S.job && !s.job.running) { S.job = s.job.id; S.want = ""; toast("Stopped. What was already downloaded is kept, so the next try is faster."); }
       const moved = JSON.stringify(was?.job) !== JSON.stringify(s.job);
-      if (s.scan_at !== S.scanAt) { S.scanAt = s.scan_at; S.results = await ask("results"); S.rows = S.results.rows; S.sort = ["", 0]; if (S.view === S.results.segment) { closeSide(); draw(); } }
+      if (s.scan_at !== S.scanAt) { S.scanAt = s.scan_at; S.results = await ask("results"); S.rows = S.results.rows; S.sort = ["", 0]; S.shown = 0; if (S.view === S.results.segment) { closeSide(); $("main").dataset.view = ""; draw(); if (S.want) select(S.want); } S.want = ""; }
+      else if (s.fetch_at !== S.fetchAt) { S.fetchAt = s.fetch_at; S.lists = {}; S.index = null; fetchDialog(await ask("fetch_result")); draw(); }
       else if (s.backtest_at !== S.btAt) { S.btAt = s.backtest_at; S.bt = await ask("backtest_result"); if (S.view === "backtest") draw(); }
-      else if (moved && !["portfolio", "settings"].includes(S.view)) { const bar = document.querySelector(".job"), now = jobBar(); if (bar && now) bar.replaceWith(now); else draw(); }
+      else if (moved && !["portfolio", "settings", "index"].includes(S.view)) { const bar = document.querySelector(".job"), now = jobBar(); if (bar && now) bar.replaceWith(now); else draw(); }
+      if (was && was.lists_at !== s.lists_at) { S.lists = {}; if (S.boot.segments[S.view]) draw(); }
+      if (S.view === "index" && !document.hidden && (!S.index || Date.now() - S.index.at > (s.realtime ? 5000 : 60000))) drawIndex();
       if (S.view === "settings" && JSON.stringify(was?.connections) !== JSON.stringify(s.connections)) drawSettings();
       if (S.detail && !S.detail.ai && S.sel) { const a = await ask("ai_ready", S.sel); if (a && S.detail) { const old = [...$("side").children].find(x => x.querySelector("h2")?.textContent === "AI view"); S.detail.ai = a; old?.replaceWith(aiPanel(S.detail)); } }
     } catch (e) { if (!S.state) toast(e.message, "bad"); }
   })().finally(() => polling = null);
 }
 async function start() {
-  S.boot = await ask("boot"); S.settings = S.boot.settings; drawNav(); put($("main"), h("div", { class: "empty" }, h("p", {}, "Connecting to market data…")));
+  S.boot = await ask("boot"); S.settings = S.boot.settings; drawNav(); drawSearch(); (function beat() { tick(); setTimeout(beat, 1000 - Date.now() % 1000); })(); put($("main"), h("div", { class: "empty" }, h("p", {}, "Connecting to market data…")));
   await poll(); draw(); (function again() { setTimeout(async () => { await poll(); again(); }, S.state?.job.running ? 700 : 2500); })();
 }
-document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("dialog").open && S.sel) { closeSide(); draw(); } });
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("search").querySelector("input")?.focus(); return; }
+  if (e.key === "Escape" && !$("dialog").open && S.sel) { closeSide(); draw(); } });
 if (window.pywebview?.api) start().catch(e => toast(e.message, "bad")); else window.addEventListener("pywebviewready", () => start().catch(e => toast(e.message, "bad")));
