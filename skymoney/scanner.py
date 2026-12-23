@@ -5,15 +5,17 @@ from __future__ import annotations
 import math
 import threading
 import time
+from datetime import timedelta
 
 import pandas as pd
 
 from . import backtest, brain, clock, config
 from .analysis import ensemble, fundamentals, income, plan
 from .broker.costs import round_trip
-from .data import feeds, funds, prices, universe
+from .data import feeds, funds, past, prices, universe
 
 TYPICAL_TRADE = 50_000.0
+NIFTY_FUND = "NIFTYBEES"  # keeps its dividends, so its price shows what an index investor really earned
 
 
 class Scan:
@@ -351,19 +353,34 @@ def detail(symbol: str) -> dict:
 
 def run_backtest(segment: str, count: int, sector: str, options: dict) -> None:
     job.say("Choosing the companies")
-    items, _ = universe.pick(segment, count, sector)
-    if len(items) < 8:
+    parts, extra = None, {}
+    if segment in universe.SIZE:  # the companies in the group at the time, not today's
+        since = clock.now().date() - timedelta(days=5 * 366)
+        tags = {i["symbol"]: i["sector"] for s in universe.SIZE for i in universe.members(s)} if sector else {}
+        parts = past.current(past.groups(segment, count, tags, sector), since)
+        symbols, kind = list(dict.fromkeys(s for _, found in parts for s in found)), "equity"
+        extra = past.left_prices(symbols)
+    else:
+        items, _ = universe.pick(segment, count, sector)
+        symbols, kind = [i["symbol"] for i in items], items[0]["kind"] if items else "equity"
+    if len(symbols) < 8:
         raise RuntimeError("A backtest needs at least 8 companies")
-    job.say("Loading 5 years of prices")
-    p = prices.load_panel([i["symbol"] for i in items], progress=job.tick)
+    job.say(f"Loading 5 years of prices for {len(symbols)} companies" if parts else "Loading 5 years of prices")
+    p = prices.load_panel([s for s in symbols if s not in extra], progress=job.tick, extra=extra)
     if len(p.symbols) < 8 or p.close.notna().sum().median() < 400:
         raise RuntimeError("These stocks do not have enough history to test")
+    cover = None
+    if parts:
+        p.member = past.table(parts, p.close.index, p.close.columns)
+        cover = past.coverage(parts, p.close, p.close.index[backtest.WARMUP:])
+        cover["late"] = (p.close.index[-1].date() - parts[-1][0]).days > 200
     job.say("Running 20 strategies")
     sig = ensemble.build(p)
-    rules = backtest.Rules(capital=config.get("test_capital"), slippage_bps=config.get("slippage_bps"), kind=items[0]["kind"], **options)
-    job.say("Replaying history, one strategy at a time")
-    result = backtest.lab(p, sig, rules, job.tick)
-    result.update(segment=segment, sector=sector, count=len(p.symbols), at=time.time())
+    rules = backtest.Rules(capital=config.get("test_capital"), slippage_bps=config.get("slippage_bps"), max_pct=config.get("max_position_pct"), kind=kind, **options)
+    fund = prices.load([NIFTY_FUND]).get(NIFTY_FUND)
+    job.say("Replaying history, the engine first and then each strategy")
+    result = backtest.lab(p, sig, rules, job.tick, fund["close"] if fund is not None and len(fund) > 1000 else None)
+    result.update(segment=segment, sector=sector, count=len(p.symbols), at=time.time(), exits=rules.exits, cover=cover)
     if not math.isfinite(result["stats"]["cagr"]):
         raise RuntimeError("The test produced no usable result")
     last_backtest.clear()

@@ -63,14 +63,39 @@ A "90% buy" vote means the strategies agree. It does **not** mean a 90% chance o
 
 ## What the backtests showed
 
-Four years, after charges and slippage:
+Four years to 23 December 2026, after charges, slippage and dividends, with the default settings and the live swing plan:
 
-| Section | Engine per year | Holding the same stocks equally | Engine's worst fall |
-|---|---|---|---|
-| Large cap | 12.4% (NIFTY: 9.4%) | 21.2% | -23.4% |
-| Small cap (250 names) | 33.6% | 38.4% | -28.9% |
+| Section | Engine per year | Same group, held equally | Plain 12-month momentum | NIFTY 50 fund | Engine's worst fall | Chance it is skill |
+|---|---|---|---|---|---|---|
+| Large cap (100) | 6.0% | 14.2% | 7.1% | 10.1% | -19.5% | 26% |
+| Mid cap (150) | 7.5% | 16.4% | 30.5% | 10.1% | -24.4% | 12% |
+| Small cap (250) | 17.6% | 14.9% | 26.8% | 10.1% | -44.8% | 33% |
 
-Simply holding beat the engine in both. All these figures are flattering, because the test uses today's index members, which leaves out companies that failed or dropped out. Strong buy votes made money about 50 to 54% of the time over 10 days. Use TEST mode for a good while before risking real money.
+**There is no good evidence yet that the engine beats simply holding.** It trailed in large and mid caps. In small caps it came out slightly ahead, with a much deeper fall. None of the "chance it is skill" figures is near the 95% that would count as good evidence. Small changes move the results by a few points a year, so read them as rough. Use TEST mode for a good while before risking real money.
+
+### Momentum, in TEST only
+
+The Momentum page runs one simple rule with its own virtual money: once a month, hold the 20 small or mid caps that rose most over the past year, leaving out the latest month. On 2008 to 2022, years it had not been judged on before, it made 18.6% a year in small caps and 11.1% in mid caps, against 5.4% and 7.1% for holding the same groups. It also fell 79% and 74% along the way, and only the small-cap lead is clear evidence. It failed in large caps, so they are not offered.
+
+- Press **Start with TEST money** once, then **Make this month's changes** when the page says they are due (every 21 trading days).
+- It keeps its own cash and record, apart from the TEST account. It has no stop losses, because the tested rule had none.
+- It cannot place real orders.
+
+Details and failed ideas are in [the experiment diary](docs/experiments.md).
+
+### How the test is kept honest
+
+- **Companies of the time.** Each half-year uses AMFI's official size list from that date, so companies that later shrank, merged or failed are included. Prices of those no longer on NSE ship with the app.
+- **The live plan.** Stops, targets, time limits and the "costs eat the gain" rule come from the same code as the live screen, using only what was known the evening before. The 20 strategies tested alone use a fixed stop and target.
+- **Fair comparisons.** Held and momentum portfolios pay the same costs. NIFTY is a real index fund that keeps its dividends.
+
+What it still cannot do: company accounts are not tested, because their past publishing dates are not available, so every stock uses the holding time you pick. Partial sales suggested on the live screen are not replayed. Penny stocks and ETFs still use today's members. Demergers are treated as neutral on the day.
+
+In early January and July, refresh the company lists (needs `openpyxl`, downloads about 400 MB the first time):
+
+```powershell
+D:/ai-env/Scripts/python.exe tools/build_history.py
+```
 
 ## Security
 

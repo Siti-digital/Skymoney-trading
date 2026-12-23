@@ -57,12 +57,11 @@ def levels(f: pd.DataFrame, price: float) -> dict:
     unit = max(atr_last(f), price * 0.002)
     hi, lo, n, k = f["high"].to_numpy(), f["low"].to_numpy(), len(f), 4
     points = []
-    for i in range(k, n - k):
-        fresh = 0.4 + 0.6 * i / n  # recent turns matter more
-        if hi[i] == hi[i - k:i + k + 1].max():
-            points.append((hi[i], fresh, "swing high"))
-        if lo[i] == lo[i - k:i + k + 1].min():
-            points.append((lo[i], fresh, "swing low"))
+    if n > 2 * k:
+        windows = np.lib.stride_tricks.sliding_window_view
+        for x, top, source in ((hi, windows(hi, 2 * k + 1).max(1), "swing high"), (lo, windows(lo, 2 * k + 1).min(1), "swing low")):
+            for i in (np.flatnonzero(x[k:n - k] == top) + k).tolist():
+                points.append((x[i], 0.4 + 0.6 * i / n, source))  # recent turns matter more
     recent = f.iloc[-120:]
     if recent["volume"].sum() > 0 and recent["high"].max() > recent["low"].min():
         mid = ((recent["high"] + recent["low"] + recent["close"]) / 3).to_numpy()
@@ -110,11 +109,14 @@ def _futures(f: pd.DataFrame, days: int, drift: float, seed: int):
     return {"open": np.exp(begin + r[pick, 0]), "high": np.exp(begin + r[pick, 1]), "low": np.exp(begin + r[pick, 2]), "close": np.exp(end)}
 
 
-def _outcome(sim: dict, stop: float, target: float, cost: float, days: int) -> dict:
+def _first(hit: np.ndarray, days: int) -> np.ndarray:
+    """The first day each path touched a level, or days + 1 if it never did."""
+    at = hit.argmax(1)
+    return np.where(hit[np.arange(len(hit)), at], at, days + 1)
+
+
+def _outcome(sim: dict, stop: float, target: float, day_s: np.ndarray, day_t: np.ndarray, cost: float, days: int) -> dict:
     """stop and target are ratios to entry. If one day touches both, assume the stop."""
-    hit_t, hit_s = sim["high"] >= target, sim["low"] <= stop
-    day_t = np.where(hit_t.any(1), hit_t.argmax(1), days + 1)
-    day_s = np.where(hit_s.any(1), hit_s.argmax(1), days + 1)
     win, loss = day_t < day_s, (day_s <= day_t) & (day_s <= days)
     row = np.arange(PATHS)
     gap = np.minimum(stop, sim["open"][row, np.minimum(day_s, days - 1)])  # a gap down fills worse than the stop
@@ -144,16 +146,20 @@ def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float
     reach = 1.2 * unit * math.sqrt(style.days)
     targets = [(z["price"] - 0.1 * unit, "at resistance") for z in zones["resistance"] if 0.4 * unit < z["price"] - 0.1 * unit - price <= reach]
     targets += [(price + m * unit * math.sqrt(style.days), "volatility") for m in (0.45, 0.65, 0.9, 1.2)]
-    best = None
+    best, reached = None, {t: None for t, _ in targets}
     for stop, stop_why in stops:
         if stop <= 0:
             continue
-        risk = price - stop
+        risk, day_s = price - stop, None
         for target, target_why in targets:
             rr = (target - price) / risk
             if not style.min_rr <= rr <= MAX_RR:
                 continue
-            o = _outcome(sim, stop / price, target / price, cost, style.days)
+            if day_s is None:
+                day_s = _first(sim["low"] <= stop / price, style.days)
+            if reached[target] is None:
+                reached[target] = _first(sim["high"] >= target / price, style.days)
+            o = _outcome(sim, stop / price, target / price, day_s, reached[target], cost, style.days)
             # Average outcome per rupee risked, preferring targets that are reached
             # reasonably often and levels the market has respected before.
             merit = o["ev"] / (risk / price) + 0.6 * min(o["p_target"], 0.45) + 0.05 * (stop_why == "below support") + 0.05 * (target_why == "at resistance")

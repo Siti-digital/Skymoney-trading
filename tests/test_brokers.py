@@ -17,7 +17,8 @@ def market(monkeypatch):
     monkeypatch.setattr(feeds, "quotes", lambda items, max_age=None: {i["symbol"]: now["q"] for i in items})
 
     def move(price, ago=-1.0):
-        now["q"] = Quote(price, 99.0, time.time() - ago)
+        now["moves"] = now.get("moves", 0) + 1  # Windows' clock can stand still between two moves
+        now["q"] = Quote(price, 99.0, time.time() - ago + 0.001 * now["moves"])
     return move
 
 

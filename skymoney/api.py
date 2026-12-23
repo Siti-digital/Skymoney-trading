@@ -14,7 +14,7 @@ from collections import deque
 from datetime import datetime
 from urllib.parse import quote as urlquote
 
-from . import __version__, brain, clock, config, db, scanner, vault
+from . import __version__, brain, clock, config, db, momentum, scanner, vault
 from .analysis import plan
 from .analysis.strategies import LIBRARY
 from .broker import costs, guard, kite, login, paper
@@ -223,7 +223,7 @@ class Api:
 
     def _watch(self) -> None:
         """Background loop: fills TEST orders, watches exits, protects real buys."""
-        caught_up = False
+        caught_up, looked = False, None
         while not self._stop.wait(3):
             try:
                 if not caught_up:
@@ -238,6 +238,13 @@ class Api:
                             self._notify(f"TEST {o['side'].lower()} filled: {o['qty']:g} {o['symbol']} at ₹{o['fill']:,.2f}" + (f" ({o['note']})" if o["side"] == "SELL" else ""))
                         elif o["status"] == "REJECTED":
                             self._notify(f"TEST order for {o['symbol']} rejected: {o['note']}", "bad")
+                if looked != clock.last_close_time():
+                    looked = clock.last_close_time()
+                    for text in momentum.daily():
+                        self._notify(text)
+                filled = momentum.step(self._lookup)
+                if filled:
+                    self._notify(f"Momentum: {filled} TEST order{'s' if filled > 1 else ''} done")
                 if kite.connected():
                     for text in guard.protect_filled():
                         self._notify(text, "bad" if "FAILED" in text or "check in Kite" in text or "could not find" in text else "good")
@@ -286,7 +293,7 @@ class Api:
             fresh = [n for n in self._notices if n["id"] > int(since)]
         out = {"power": guard.power_on(), "halted": guard.halted(), **_market(found.get("^NSEI")), "feed": feed.name, "feed_short": feed.short, "feed_note": feeds.standby(),
                "tick_at": tick, "tick_age": time.time() - tick if tick else None, "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh,
-               "scan_at": scanner.current.at, "backtest_at": scanner.last_backtest.get("at", 0), "connections": self._connections(),
+               "scan_at": scanner.current.at, "momentum_at": momentum.changed, "backtest_at": scanner.last_backtest.get("at", 0), "connections": self._connections(),
                "lists_at": self._lists_at, "fetch_at": scanner.last_fetch.get("at", 0), "indices": [
                    {"label": label, "price": v[0] if v else None, "day": v[1] if v else None} for label, v in top]}
         try:
@@ -442,8 +449,11 @@ class Api:
             raise ValueError("Backtests need years of daily trading: use a stock or ETF section")
         shape = {"enter": (0.5, 0.95, float), "max_positions": (1, 50, int), "stop_atr": (0.5, 8, float), "target_r": (0.5, 8, float), "max_days": (2, 250, int),
                  "risk_pct": (0.1, 5, float)}
-        clean = {}
-        for k, v in (options or {}).items():
+        options = dict(options or {})
+        clean = {"exits": options.pop("exits", "swing")}
+        if clean["exits"] not in ("fixed", "short", "swing", "positional"):
+            raise ValueError("Unknown exit rule")
+        for k, v in options.items():
             if k not in shape or isinstance(v, bool) or not isinstance(v, (int, float)) or not shape[k][0] <= v <= shape[k][1]:
                 raise ValueError(f"Check the value for {k.replace('_', ' ')}")
             clean[k] = shape[k][2](v)
@@ -483,6 +493,36 @@ class Api:
         if phrase != "RESET":
             raise ValueError("Type RESET to clear the TEST account")
         paper.reset()
+
+    # ---------- momentum, virtual money only ----------
+
+    def _group(self, x) -> str:
+        if x not in momentum.GROUPS:
+            raise ValueError("Momentum covers mid and small caps only")
+        return x
+
+    @call
+    def momentum(self, segment):
+        return momentum.view(self._group(segment), self._lookup)
+
+    @call
+    def momentum_update(self, segment):
+        segment = self._group(segment)
+        if guard.power_on():
+            raise ValueError("Momentum uses virtual money. Switch to TEST first")
+
+        def work():
+            scanner.job.say("Ranking a year of prices")
+            momentum.update(segment, scanner.job.tick)
+        return scanner.job.start("momentum", work)
+
+    @call
+    def momentum_reset(self, segment, phrase):
+        if phrase != "RESET":
+            raise ValueError("Type RESET to clear this pot")
+        if scanner.job.snapshot()["running"]:
+            raise ValueError("Something is still running. Let it finish first")
+        momentum.reset(self._group(segment))
 
     # ---------- POWER account ----------
 
