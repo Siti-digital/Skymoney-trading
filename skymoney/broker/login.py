@@ -17,13 +17,13 @@ from . import kite
 
 PAGE = ("<!doctype html><meta charset=utf-8><title>Skymoney</title><body style='background:#0c0e0d;color:#e6e8e3;font:16px system-ui;padding:15vh 10vw'>"
         "<h1 style='font-weight:500'>{}</h1><p>{}</p>")
-status = {"state": "idle", "message": ""}
+status = {"state": "idle", "message": "", "plan": ""}
 _lock = threading.Lock()
 
 
-def begin(port: int) -> str:
+def begin(port: int, plan: str) -> str:
     state = secrets.token_urlsafe(24)
-    url = kite.login_url(state)
+    url = kite.login_url(state, plan)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -35,7 +35,7 @@ def begin(port: int) -> str:
                 self._reply(403, "Not accepted", "This link does not belong to the current sign-in.")
                 return
             try:
-                user = kite.finish_login(q.get("request_token", [""])[0])["user"]
+                user = kite.finish_login(q.get("request_token", [""])[0], plan)["user"]
                 status.update(state="done", message=f"Signed in as {user}")
                 self._reply(200, "Zerodha is connected", "You can close this tab and go back to Skymoney.")
             except Exception as exc:
@@ -62,7 +62,7 @@ def begin(port: int) -> str:
             server = HTTPServer(("127.0.0.1", port), Handler)
         except OSError:
             raise kite.KiteError(f"Port {port} is in use. Change it in Settings and in your Kite app's redirect URL") from None
-        status.update(state="waiting", message="Waiting for you to sign in at Zerodha")
+        status.update(state="waiting", plan=plan, message="Waiting for you to sign in at Zerodha")
     server.timeout, server.finished = 1, False
 
     def serve():

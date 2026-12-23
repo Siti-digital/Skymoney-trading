@@ -254,12 +254,12 @@ def test_sign_in_rejects_a_forged_redirect(monkeypatch):
     vault.put("kite_api_key", "k" * 16)
     vault.put("kite_api_secret", "s" * 32)
     used = []
-    monkeypatch.setattr(kite, "finish_login", lambda token: used.append(token) or {"user": "me"})
+    monkeypatch.setattr(kite, "finish_login", lambda token, plan: used.append(token) or {"user": "me"})
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     login.status.update(state="idle", message="")
-    url = login.begin(port)
+    url = login.begin(port, "personal")
     state = url.split("state%3D")[1]
     for query, host in ((f"/kite?request_token=evil&state=wrong", None), (f"/kite?request_token=evil&state={state}", "evil.example")):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{query}", headers={"Host": host} if host else {})

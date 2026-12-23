@@ -29,7 +29,7 @@ Choose the source in Settings and switch whenever you like.
 |---|---|---|
 | Public | Free | About 15 minutes late. Works without an account. |
 | Upstox | Free | Live. Needs an Upstox account and an **Analytics Token** (read-only, lasts one year) from [Upstox developer apps](https://account.upstox.com/developer/apps), Analytics tab. |
-| Kite Connect | ₹500 a month | Live. Settings, *Live prices from Zerodha*, lists the steps. |
+| Kite Connect | ₹500 a month | Live. If it stops, Upstox takes over and the top bar says so. |
 
 ## Finding stocks
 
@@ -37,6 +37,10 @@ Choose the source in Settings and switch whenever you like.
 - Large cap is the 100 biggest companies on NSE by market value, mid cap the next 150, and small cap everyone else.
 - **Fetch market** downloads the lists again and shows what joined or left each section. Lists also refresh by themselves every day. A new IPO appears on the evening of its first trading day.
 - **Search** (Ctrl+K) covers NSE stocks, ETFs, bonds, mutual funds and indices. SME shares, BSE-only shares, futures, options and commodities are not covered.
+
+## Changing plans
+
+Settings has two switches: where prices come from, and which Zerodha app places real orders. Keys for a Personal and a Connect app are both kept, so you can move between plans without pasting them again. The top bar names the price source in use and the time of its latest price. A Personal app has no prices, live or delayed.
 
 ## Connecting Zerodha for POWER mode
 

@@ -32,6 +32,7 @@ h2 { font-size: 13px; font-weight: 600; }
 #top .cell { white-space: nowrap; line-height: 1.35; min-width: 0; } #top .cell > span { color: var(--ink-3); font-size: 11.5px; }
 #top .plain { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; } #top .plain:hover > span { color: var(--ink); }
 #top .feed { max-width: 150px; }
+#top .source.good { color: var(--up-ink); } #top .source.late { color: var(--accent); } #top .source.bad { color: var(--down-ink); }
 .clock { border: 1px solid var(--line-2); border-radius: 4px; background: var(--bg); padding: 4px 9px; font-size: 16px; color: var(--accent); min-width: 98px; text-align: center; }
 .market { font-weight: 650; } .market.open { color: var(--up-ink); } .market.shut { color: var(--down-ink); }
 #search { position: relative; flex: 1; min-width: 130px; } #search input { width: 100%; max-width: 420px; display: block; margin-left: auto; }
@@ -120,6 +121,6 @@ code { font: 12px var(--num); color: var(--ink); background: var(--raise); paddi
 dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--line-2); border-radius: 8px; padding: 20px; width: 440px; } dialog::backdrop { background: #000a; }
 dialog form, dialog .stack { display: grid; gap: 14px; } dialog .foot { display: flex; justify-content: flex-end; gap: 8px; }
 body.open .wide-only { display: none; } body.open .head { gap: 12px; } body.open .head select { max-width: 150px; }
-@media (max-width: 1400px) { #side { width: 400px; } #top, .bar-part { gap: 13px; } #top .feed { max-width: 96px; } }
+@media (max-width: 1400px) { #side { width: 400px; } #top, .bar-part { gap: 13px; } #top .feed { max-width: 124px; } }
 @media (max-width: 1240px) { #top .cell .day { display: none; } #top { padding: 0 10px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

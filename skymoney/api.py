@@ -30,6 +30,8 @@ KEY_SHAPES = {
     "upstox_token": re.compile(r"^[A-Za-z0-9_\-.=]{20,4000}$"),
     "kite_api_key": re.compile(r"^[A-Za-z0-9]{8,64}$"),
     "kite_api_secret": re.compile(r"^[A-Za-z0-9]{16,128}$"),
+    "kite_connect_api_key": re.compile(r"^[A-Za-z0-9]{8,64}$"),
+    "kite_connect_api_secret": re.compile(r"^[A-Za-z0-9]{16,128}$"),
 }
 
 
@@ -262,7 +264,7 @@ class Api:
         token = vault.get("upstox_token")
         expiry = feeds.token_expiry(token) if token else 0
         return {"upstox": bool(token), "upstox_days": round((expiry - time.time()) / 86400) if expiry else None,
-                "kite_keys": bool(vault.get("kite_api_key") and vault.get("kite_api_secret")), "kite": kite.connected(), "login": dict(login.status),
+                "kite": kite.connected(), "plans": {p: {"keys": kite.has_keys(p), "on": kite.connected(p)} for p in kite.PLANS}, "login": dict(login.status),
                 "vault": vault.persistent(), "callback": f"http://127.0.0.1:{config.get('kite_callback_port')}/kite"}
 
     # ---------- screen state ----------
@@ -277,11 +279,13 @@ class Api:
     def state(self, since=0):
         feed = feeds.active()
         found = feeds.quotes([indices.NIFTY, indices.SENSEX], 5 if feed.realtime else 90)
+        feed = feeds.active()  # Upstox may have just taken over
+        tick = found["^NSEI"].ts if "^NSEI" in found else 0
         top = [(label, indices.settled(i, found.get(i["symbol"]))) for label, i in (("NIFTY 50", indices.NIFTY), ("SENSEX", indices.SENSEX))]
         with self._lock:
             fresh = [n for n in self._notices if n["id"] > int(since)]
-        out = {"power": guard.power_on(), "halted": guard.halted(), **_market(found.get("^NSEI")), "feed": feed.name,
-               "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh,
+        out = {"power": guard.power_on(), "halted": guard.halted(), **_market(found.get("^NSEI")), "feed": feed.name, "feed_short": feed.short, "feed_note": feeds.standby(),
+               "tick_at": tick, "tick_age": time.time() - tick if tick else None, "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh,
                "scan_at": scanner.current.at, "backtest_at": scanner.last_backtest.get("at", 0), "connections": self._connections(),
                "lists_at": self._lists_at, "fetch_at": scanner.last_fetch.get("at", 0), "indices": [
                    {"label": label, "price": v[0] if v else None, "day": v[1] if v else None} for label, v in top]}
@@ -525,9 +529,17 @@ class Api:
                     feeds.FEEDS["kite"].quotes([indices.NIFTY])
                 except NetError as exc:
                     raise ValueError(str(exc)) from None
+        plan = changes.get("kite_plan")
+        if plan in kite.PLANS and plan != config.get("kite_plan"):
+            if not kite.has_keys(plan):
+                raise ValueError(f"Save your {plan.title()} app's key and secret first")
+            if guard.power_on():  # never carry real trading across to another key
+                guard.set_power(False)
         out = config.update(changes)
         if "feed" in changes:
             feeds.reset()
+        if "kite_plan" in changes:
+            self._live_at = 0
         return out
 
     @call
@@ -545,7 +557,11 @@ class Api:
                 raise ValueError(f"Upstox did not accept it: {exc}") from None
             if not found:
                 raise ValueError("Saved, but Upstox sent no prices. Try again when the market is open")
+            if config.get("feed") == "public":
+                config.update({"feed": "upstox"})
         else:
+            if name.endswith("_api_key") and vault.get(name) not in (None, value):
+                self._leave_kite("connect" if "connect" in name else "personal")
             vault.put(name, value)
         feeds.reset()
 
@@ -555,22 +571,39 @@ class Api:
             gone = vault.drop(name)
             if config.get("feed") == "upstox":
                 config.update({"feed": "public"})
-        elif name == "kite":
-            if guard.power_on():
-                guard.set_power(False)
-            kite.logout()
-            gone = all([vault.drop(k) for k in ("kite_access_token", "kite_api_key", "kite_api_secret")])
-            if config.get("feed") == "kite":
-                config.update({"feed": "public"})
+        elif name in ("kite", "kite_connect"):
+            plan = "connect" if name == "kite_connect" else "personal"
+            self._leave_kite(plan)
+            gone = kite.forget(plan)
+            if plan == "connect" and config.get("feed") == "kite":
+                config.update({"feed": "public" if feeds.FEEDS["upstox"].ready() else "upstox"})
         else:
             raise ValueError("Unknown key")
         feeds.reset()
         if not gone:
             raise ValueError("Skymoney stopped using the key, but your system's password store did not delete it. Remove the Skymoney entries there yourself")
 
+    def _leave_kite(self, plan: str) -> None:
+        if guard.power_on() and plan in kite._same_app(None):
+            guard.set_power(False)
+        kite.logout(plan)
+
     @call
-    def kite_login(self):
-        webbrowser.open(login.begin(config.get("kite_callback_port")))
+    def kite_login(self, plan):
+        if plan not in kite.PLANS:
+            raise ValueError("Unknown Zerodha app")
+        webbrowser.open(login.begin(config.get("kite_callback_port"), plan))
+
+    @call
+    def feed_check(self):
+        """Fetch two prices right now, to prove where they come from and how old they are."""
+        feed, items = feeds.active(), [indices.NIFTY, self._item("RELIANCE")]
+        problem = feed.ready()
+        if problem:
+            raise ValueError(problem)
+        got = feed.quotes(items)
+        return {"label": feed.label, "note": feeds.standby(), "rows": [{"name": i["name"], "price": got[i["symbol"]].price, "at": got[i["symbol"]].ts,
+                "age": time.time() - got[i["symbol"]].ts} for i in items if i["symbol"] in got]}
 
     @call
     def open_link(self, kind, symbol=""):

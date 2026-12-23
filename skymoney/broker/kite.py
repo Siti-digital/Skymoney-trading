@@ -3,6 +3,10 @@
 Works with the free Personal plan (orders, funds, holdings, GTT) and with the
 paid Connect plan (adds prices and candles). Passwords never touch this app: you
 sign in on Zerodha's own page and we receive a one-time code.
+
+The Personal and Connect apps each keep their own key and session. Orders and
+account calls use the app chosen in Settings. Prices always use Connect, the
+only one that has them.
 """
 
 from __future__ import annotations
@@ -13,10 +17,28 @@ import io
 import json
 from urllib.parse import quote as urlquote
 
-from .. import clock, db, vault
+from .. import clock, config, db, vault
 from ..net import NetError, request
 
 API = "https://api.kite.trade"
+
+
+PLANS = {"personal": "kite_", "connect": "kite_connect_"}
+
+
+def _name(part: str, plan: str | None) -> str:
+    return PLANS[plan or config.get("kite_plan")] + part
+
+
+def _same_app(plan: str | None) -> list[str]:
+    """Plans that hold this key. An upgraded app may be saved under both."""
+    key = vault.get(_name("api_key", plan))
+    return [p for p in PLANS if vault.get(_name("api_key", p)) == key]
+
+
+def _drop_session(plan: str | None) -> None:
+    for p in _same_app(plan):
+        vault.drop(_name("access_token", p))
 
 
 class KiteError(Exception):
@@ -26,10 +48,11 @@ class KiteError(Exception):
         self.unknown = unknown  # True when an order may or may not have reached Zerodha
 
 
-def _call(method: str, path: str, *, params=None, data=None, auth=True):
+def _call(method: str, path: str, *, params=None, data=None, auth=True, plan: str | None = None):
     headers = {"X-Kite-Version": "3"}
+    plan = plan or config.get("kite_plan")  # settled once, so a call never mixes two apps
     if auth:
-        key, token = vault.get("kite_api_key"), vault.get("kite_access_token")
+        key, token = vault.get(_name("api_key", plan)), vault.get(_name("access_token", plan))
         if not key or not token:
             raise KiteError("Zerodha is not connected", "TokenException")
         headers["Authorization"] = f"token {key}:{token}"
@@ -39,7 +62,8 @@ def _call(method: str, path: str, *, params=None, data=None, auth=True):
     except NetError as exc:
         kind = str(exc.body.get("error_type", ""))
         if kind == "TokenException":
-            vault.drop("kite_access_token")
+            if auth and vault.get(_name("access_token", plan)) == token:
+                _drop_session(plan)
             raise KiteError("Your Zerodha session has ended. Sign in again.", kind, exc.status) from None
         message = str(exc.body.get("message") or exc)[:300]
         raise KiteError(message, kind, exc.status, unknown=method == "POST" and (exc.status == 0 or exc.status >= 500)) from None
@@ -49,37 +73,48 @@ def _call(method: str, path: str, *, params=None, data=None, auth=True):
 
 # ---------- sign-in ----------
 
-def login_url(state: str) -> str:
-    key = vault.get("kite_api_key")
+def login_url(state: str, plan: str | None = None) -> str:
+    key = vault.get(_name("api_key", plan))
     if not key:
         raise KiteError("Save your Kite API key first")
     return f"https://kite.zerodha.com/connect/login?v=3&api_key={urlquote(key)}&redirect_params={urlquote('state=' + state)}"
 
 
-def finish_login(request_token: str) -> dict:
-    key, secret = vault.get("kite_api_key"), vault.get("kite_api_secret")
+def finish_login(request_token: str, plan: str | None = None) -> dict:
+    key, secret = vault.get(_name("api_key", plan)), vault.get(_name("api_secret", plan))
     if not key or not secret:
         raise KiteError("Save your Kite API key and secret first")
     if not (request_token.isalnum() and 8 <= len(request_token) <= 64):
         raise KiteError("That sign-in code is not valid")
     checksum = hashlib.sha256(f"{key}{request_token}{secret}".encode()).hexdigest()
     data = _call("POST", "/session/token", data={"api_key": key, "request_token": request_token, "checksum": checksum}, auth=False)
-    vault.put("kite_access_token", data["access_token"])
+    for p in _same_app(plan):
+        vault.put(_name("access_token", p), data["access_token"])
     return {"user": data.get("user_shortname") or data.get("user_name") or "Connected"}
 
 
-def logout() -> None:
-    key, token = vault.get("kite_api_key"), vault.get("kite_access_token")
+def logout(plan: str | None = None) -> None:
+    key, token = vault.get(_name("api_key", plan)), vault.get(_name("access_token", plan))
     if key and token:
         try:
-            _call("DELETE", "/session/token", params={"api_key": key, "access_token": token})
+            _call("DELETE", "/session/token", params={"api_key": key, "access_token": token}, plan=plan)
         except KiteError:
             pass
-    vault.drop("kite_access_token")
+    _drop_session(plan)
 
 
-def connected() -> bool:
-    return bool(vault.get("kite_api_key") and vault.get("kite_access_token"))
+def has_keys(plan: str | None = None) -> bool:
+    return bool(vault.get(_name("api_key", plan)) and vault.get(_name("api_secret", plan)))
+
+
+def connected(plan: str | None = None) -> bool:
+    return bool(vault.get(_name("api_key", plan)) and vault.get(_name("access_token", plan)))
+
+
+def forget(plan: str) -> bool:
+    """Sign out and delete one app's keys. False if the password store kept any."""
+    logout(plan)
+    return all([vault.drop(_name(k, plan)) for k in ("access_token", "api_key", "api_secret")])
 
 
 # ---------- account ----------
@@ -154,7 +189,7 @@ def trading_symbol(item: dict) -> str:
 
 def quote(keys: list[str]) -> dict:
     try:
-        return _call("GET", "/quote", params=[("i", k) for k in keys]) or {}
+        return _call("GET", "/quote", params=[("i", k) for k in keys], plan="connect") or {}
     except KiteError as exc:
         if exc.status == 403 and exc.kind != "TokenException":
             raise NetError("This Zerodha key has no price data. Live prices need an app of type Connect (₹500 a month) at developers.kite.trade.") from None
@@ -199,5 +234,6 @@ def delete_gtt(trigger_id: int) -> None:
 
 def authorise_url(isin: str, qty: int) -> str:
     """Selling from demat needs your CDSL approval. This opens their own page."""
-    data = _call("POST", "/portfolio/holdings/authorise", data={"isin": isin, "quantity": qty} if isin else {})
-    return f"https://kite.zerodha.com/connect/portfolio/authorise/holdings/{urlquote(vault.get('kite_api_key') or '')}/{urlquote(str(data['request_id']))}"
+    plan = config.get("kite_plan")
+    data, key = _call("POST", "/portfolio/holdings/authorise", data={"isin": isin, "quantity": qty} if isin else {}, plan=plan), vault.get(_name("api_key", plan)) or ""
+    return f"https://kite.zerodha.com/connect/portfolio/authorise/holdings/{urlquote(key)}/{urlquote(str(data['request_id']))}"

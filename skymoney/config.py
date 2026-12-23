@@ -11,6 +11,7 @@ from .paths import data_dir
 # name: (default, low, high) for numbers, (default, choices) for options, (default,) for switches
 SPEC: dict[str, tuple] = {
     "feed": ("public", ("public", "upstox", "kite")),
+    "kite_plan": ("personal", ("personal", "connect")),  # which Zerodha app places orders
     "test_capital": (1_000_000.0, 10_000.0, 1_000_000_000.0),
     "risk_per_trade_pct": (1.0, 0.1, 5.0),
     "max_position_pct": (15.0, 1.0, 100.0),

@@ -55,7 +55,7 @@ def _levels(rows) -> list:
 
 
 class PublicFeed:
-    name = "public"
+    name, short = "public", "Public"
     label = "Public (15 min delayed)"
     realtime = False
 
@@ -90,7 +90,7 @@ class PublicFeed:
 
 
 class UpstoxFeed:
-    name = "upstox"
+    name, short = "upstox", "Upstox"
     label = "Upstox live"
     realtime = True
 
@@ -142,13 +142,16 @@ class UpstoxFeed:
 
 
 class KiteFeed:
-    name = "kite"
+    name, short = "kite", "Kite"
     label = "Zerodha Kite live"
     realtime = True
 
     def ready(self) -> str:
-        if not vault.get("kite_access_token"):
-            return "Connect Zerodha in Settings first."
+        from ..broker import kite
+        if not kite.has_keys("connect"):
+            return "Save your Kite Connect app's key and secret in Settings first."
+        if not kite.connected("connect"):
+            return "You are not signed in to your Kite Connect app today."
         return ""
 
     def quotes(self, items: list[dict]) -> dict[str, Quote]:
@@ -175,13 +178,26 @@ _quotes: dict[str, Quote] = {}
 _asked: dict[str, float] = {}
 _lock = threading.Lock()
 last_error = ""
+_kite_down = (0.0, "")  # retry Kite after this time, and why it failed
+RETRY = 60.0
+
+
+def standby() -> str:
+    """Why Upstox is standing in for Zerodha prices, or "" if it is not. Both are
+    live, and the screen always names the one in use."""
+    if config.get("feed") != "kite":
+        return ""
+    reason = FEEDS["kite"].ready() or (_kite_down[1] if time.time() < _kite_down[0] else "")
+    return reason if reason and not FEEDS["upstox"].ready() else ""
 
 
 def active():
-    return FEEDS[config.get("feed")]
+    return FEEDS["upstox"] if standby() else FEEDS[config.get("feed")]
 
 
 def reset() -> None:
+    global _kite_down
+    _kite_down = (0.0, "")
     with _lock:
         _quotes.clear()
         _asked.clear()
@@ -189,9 +205,10 @@ def reset() -> None:
 
 def quotes(items: list[dict], max_age: float | None = None) -> dict[str, Quote]:
     """Prices from the selected feed, reusing any fetched within `max_age` seconds.
-    If the selected feed fails we say so and return nothing: silently swapping in
-    delayed prices under a "live" label would be dangerous."""
-    global last_error
+    If Zerodha fails, Upstox takes over when it is connected, and the screen says
+    so. Otherwise we return nothing: silently swapping in delayed prices under a
+    "live" label would be dangerous."""
+    global last_error, _kite_down
     feed = active()
     max_age = max_age if max_age is not None else (2.0 if feed.realtime else 60.0)
     now = time.time()
@@ -199,7 +216,16 @@ def quotes(items: list[dict], max_age: float | None = None) -> dict[str, Quote]:
         need = [i for i in items if now - _asked.get(i["symbol"], 0) > max_age]
     if need:
         try:
-            got = feed.quotes(need)
+            try:
+                got = feed.quotes(need)
+            except Exception as exc:
+                if feed.name != "kite" or FEEDS["upstox"].ready():
+                    raise
+                log.warning("Kite prices failed, using Upstox: %s", type(exc).__name__)
+                reset()
+                _kite_down = (now + RETRY, str(exc) if isinstance(exc, NetError) else "Zerodha did not return prices")
+                feed, need = FEEDS["upstox"], items
+                got = feed.quotes(need)
             last_error = ""
         except Exception as exc:
             log.warning("Quote fetch failed: %s", type(exc).__name__)
