@@ -11,7 +11,8 @@ import threading
 
 SERVICE = "Skymoney"
 NAMES = frozenset({"upstox_token", "kite_api_key", "kite_api_secret", "kite_access_token",
-                   "kite_connect_api_key", "kite_connect_api_secret", "kite_connect_access_token"})
+                   "kite_connect_api_key", "kite_connect_api_secret", "kite_connect_access_token",
+                   "claude_api_key", "gpt_api_key", "gemini_api_key", "grok_api_key", "deepseek_api_key", "openrouter_api_key"})
 
 log = logging.getLogger("skymoney")
 _memory: dict[str, str] = {}

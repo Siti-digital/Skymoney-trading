@@ -5,6 +5,7 @@ pandas==2.2.3; python_version < "3.13"
 pandas==2.3.3; python_version >= "3.13"
 requests==2.34.2
 yfinance==1.8.0
+defusedxml==0.7.1  # reads news feeds safely
 soupsieve==4.1.6  # versions before 4.0 have known vulnerabilities
 keyring==25.7.0
 pywebview==6.2.1

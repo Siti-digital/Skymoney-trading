@@ -158,3 +158,248 @@ The check, January 2018 to December 2026:
 **Lesson.** Most of the engine's weakness was cost. Longer holds fix that and keep falls small, but the votes still do not pick shares well enough to beat an index fund on return.
 
 **Afterwards.** The owner chose to make the 2 to 6 month plan the default for average companies anyway, because it clearly beats the swing plan it replaces. That is a choice made after a failed mark, not a pass. ETFs, weak companies and companies without reliable accounts keep their shorter plans, and the Backtest page now starts on the positional plan.
+
+**Correction, later the same day.** One false price rise (Adani Enterprises, June 2015, see test 5) was in the large cap column for 2008 to 2017. Repaired, A is 9.5% / 0.28 / -21%, today's engine 2.7% / -0.13 / -38%, and the held group 3.3% / 0.02 / -70%. The check years, the choice and the verdict do not change. Test 2 used the same prices. One such day could add at most about 1% a year to the large cap column of 2008 to 2017 there, which is too little to change its marks.
+
+## 4. Are the "Hits target first" percentages true? (25 December 2026)
+
+**Question.** The screen says, for example, "Hits target first 35%". Do about 35 of 100 such plans really reach their target before their stop?
+
+**Method, fixed before testing.** Every 42 trading days from 2008 to 2026, take every company that was in its group then. Work out the plan with only what was known that evening, using the live code and 1,200 futures, for the four styles and the new exact periods up to one year. Then follow the real prices for the plan's full time. If one day touches both levels, the stop counts, as in the simulation. Plans whose time had not run out by the end of a stretch are left out.
+
+**Pass marks, on 2018 to 2026.**
+
+1. For each holding time, the average promised chance is within 3 points of what really happened.
+2. Sorted into bands of 10 points, bands with a higher promise really do hit more often, and every band with at least 300 plans is within 5 points.
+
+**If a mark fails.** One correction may be tried: a plain table of promised against real chances, learned from 2008 to 2017 only. It is kept only if 2018 to 2026 then passes mark 1.
+
+Five-year plans cannot be checked. There have been fewer than four separate five-year spells since 2008.
+
+**Result: true up to about six weeks, too cautious for longer plans. Mark 1 failed, mark 2 passed, and the correction was tried and rejected. The app was not changed.**
+
+Chance of hitting the target first, on 329,240 plans from 2018 to 2026:
+
+| Hold | Promised | Really happened | Gap | Gap after the correction |
+|---|---|---|---|---|
+| Intraday, 1 day | 13.3% | 13.6% | +0.4 | -1.4 |
+| 4 days | 22.7% | 24.7% | +1.9 | -0.4 |
+| 1 week | 24.1% | 26.4% | +2.3 | +0.2 |
+| 2 weeks, short swing | 27.3% | 29.5% | +2.3 | +1.9 |
+| 1 month | 30.3% | 32.0% | +1.7 | +1.5 |
+| Swing | 31.3% | 33.6% | +2.3 | +2.4 |
+| 3 months | 32.5% | 36.2% | **+3.7** | **+4.2** |
+| 6 months, positional | 33.8% | 38.1% | **+4.3** | **+3.6** |
+| 9 months | 34.1% | 39.8% | **+5.7** | **+4.6** |
+| 1 year | 34.0% | 40.1% | **+6.1** | **+4.8** |
+
+| Promised between | Plans | Promised | Really happened |
+|---|---|---|---|
+| 0% and 10% | 30,311 | 7.0% | 11.2% |
+| 10% and 20% | 60,828 | 15.0% | 18.5% |
+| 20% and 30% | 82,756 | 25.4% | 29.8% |
+| 30% and 40% | 119,601 | 34.9% | 37.6% |
+| 40% and 50% | 35,450 | 42.6% | 39.6% |
+
+**How far to trust it.**
+
+- The gaps are on the careful side: long plans reached their target more often than promised. These were good years for Indian shares. In 2008 to 2017 the 1-year promise was only 3 points low, so the extra should not be expected every time.
+- Promises above 40% were 3 to 4 points too high in both periods. A plan that says 45% is not much better than one that says 35%.
+- Plans overlap in time and all follow the same market, so 329,240 plans are far fewer independent tests than they look.
+- The average result after costs rises with the holding time: about -0.5% for a day, -0.1% for a month, +2.7% for 6 months and +5.9% for a year. Much of that is the market itself rising. A year ties up the money twelve times longer than a month.
+
+## 5. A different holding time for each section (25 December 2026)
+
+**Idea, from the owner.** Trade large caps less and mid caps more, so each section gets the holding time that suits it.
+
+**Rules, fixed before testing.** Today's engine and 65% bar, trying seven ways to hold in each section: up to 2 weeks, up to 6 weeks (swing), 3 months, 6 months (today's default), 9 months, 1 year, and "patient" from test 3 (monthly top 20 with no stops). For each section, the way with the best Sharpe in 2008 to 2017 is chosen. That is 21 tries.
+
+**Pass marks, on 2018 to 2026.** The chosen mix is compared with today's 6 months for every section.
+
+1. The average Sharpe is higher, and it is higher in at least two thirds of the sections whose holding time changed.
+2. With double slippage, the average yearly return is still higher.
+3. The worst fall is not more than 5 points deeper on average.
+
+All three are needed. Some results for 2018 to 2026 (swing, 6 months, holding) were already known when this was written, so those years are not fully fresh. ETFs are looked at separately, chosen on 2014 to 2018 and checked on 2019 to 2026, because few existed earlier and today's list leaves out those that closed.
+
+**Result: passed. Large caps keep 6 months, mid caps go to 9 months, small caps go to 3 months. The gain is small and not certain, so the owner decides. The app was not changed. For ETFs the choice failed, so they stay as they are.**
+
+Each cell is return a year / Sharpe / worst fall, after charges, slippage and dividends.
+
+Choosing, January 2008 to December 2017:
+
+| | Large | Mid | Small |
+|---|---|---|---|
+| Up to 2 weeks | -4.8% / -0.63 / -57% | -9.6% / -0.76 / -74% | -3.2% / -0.42 / -53% |
+| Swing, 6 weeks | 2.7% / -0.13 / -38% | -1.0% / -0.35 / -54% | 14.8% / 0.53 / -46% |
+| 3 months | 3.3% / -0.12 / -42% | 13.3% / 0.51 / -30% | **20.0% / 0.98 / -34%** |
+| 6 months, today | **9.5% / 0.28 / -21%** | 10.2% / 0.37 / -30% | 14.9% / 0.85 / -25% |
+| 9 months | 7.3% / 0.12 / -25% | **12.0% / 0.59 / -22%** | 11.2% / 0.56 / -21% |
+| 1 year | 5.8% / -0.03 / -21% | 10.8% / 0.50 / -21% | 11.2% / 0.62 / -16% |
+| Patient, monthly | 5.8% / 0.08 / -64% | 13.9% / 0.43 / -66% | 18.6% / 0.68 / -70% |
+| Same group, held | 3.3% / 0.02 / -70% | 5.6% / 0.09 / -70% | 4.2% / 0.01 / -77% |
+
+The check, January 2018 to December 2026:
+
+| | Large | Mid | Small |
+|---|---|---|---|
+| Up to 2 weeks | 0.3% / -0.49 / -26% | -9.5% / -0.92 / -61% | -12.0% / -0.86 / -74% |
+| Swing, 6 weeks | 5.3% / -0.01 / -26% | 6.2% / 0.07 / -29% | 6.1% / 0.07 / -55% |
+| 3 months | 8.4% / 0.19 / -25% | 15.2% / 0.60 / -27% | **15.1% / 0.60 / -28%** |
+| 6 months, today | **10.1% / 0.32 / -16%** | 10.7% / 0.37 / -28% | 12.4% / 0.54 / -22% |
+| 9 months | 9.6% / 0.31 / -16% | **12.1% / 0.56 / -15%** | 11.8% / 0.55 / -17% |
+| 1 year | 5.9% / -0.01 / -20% | 7.7% / 0.16 / -15% | 11.3% / 0.55 / -20% |
+| Patient, monthly | 14.5% / 0.52 / -32% | 16.3% / 0.58 / -33% | 21.0% / 0.77 / -35% |
+| Same group, held | 11.1% / 0.33 / -42% | 11.7% / 0.36 / -48% | 10.0% / 0.26 / -63% |
+
+| Mark | 6, 9 and 3 months | 6 months everywhere |
+|---|---|---|
+| 1. Average Sharpe, and higher where changed | Pass: 0.49, higher in both | 0.41 |
+| 2. Return with double slippage | Pass: 11.3% | 10.1% |
+| 3. Worst fall, average | Pass: 20% | 22% |
+
+**How far to trust it.**
+
+- The gain is about 1.4% a year, and resampling puts it between -1.0% and +3.9% nine times in ten. It was above zero in 83% of resampled histories. The Sharpe gain was above zero in 78%.
+- Against simply holding the same shares, the mix returned 12.4% v 11.0% a year. That lead showed in only 62% of resampled histories. The smaller fall is the solid part: 20% v 51%.
+- For small caps, 3 months returned more than 6 but also fell further (28% v 22%), and its Sharpe lead showed in only 60% of resampled histories.
+- For mid caps the owner's idea of trading more had something in it: 3 months returned the most of the plans in the check, but 9 months was chosen on the earlier years and had about the same Sharpe with a much smaller fall.
+- Patient made the most in all three groups in the check, but it was not the choice of the earlier years, because it fell 64% to 70% in 2008. Picking it now would be choosing with the answer in hand.
+- Holding for two weeks or less lost money in five of six cells.
+
+**ETFs**, chosen on 2014 to 2018, checked on 2019 to 2026:
+
+| | Choosing | The check |
+|---|---|---|
+| Swing, 6 weeks, as on the live screen | -1.2% / -2.53 / -8% | 19.3% / 1.04 / -13% |
+| 3 months | -1.5% / -2.02 / -13% | 19.2% / 1.21 / -10% |
+| 6 months, the Backtest page's default | -1.1% / -1.86 / -9% | 19.5% / 1.29 / -11% |
+| 9 months | -0.2% / -1.74 / -9% | 17.5% / 1.21 / -12% |
+| 1 year | 0.4% / -1.63 / -9% | 14.1% / 0.85 / -10% |
+| Patient, monthly (chosen) | 4.2% / -0.14 / -20% | 11.7% / 0.39 / -27% |
+| Same ETFs, held | 10.1% / 0.37 / -18% | 14.7% / 0.68 / -25% |
+
+The chosen rule did far worse than both 6 months and swing in the check, so ETFs do not change. The live screen suggests swings for them and the Backtest page starts on 6 months. The two made about the same. Trading ETFs beat holding them in the check but lost badly to it in the years before, when few ETFs traded enough. The list is also today's, so ETFs that closed are missing. These results are weak evidence either way.
+
+**A fault found on the way.** Yahoo shows some ETFs ten or a hundred times too low on scattered days. The backtest repaired the false falls but not the false rises, so each such day became a huge profit. The first ETF run showed holding at 65% a year. False rises are now repaired too, and the ETF tables above are from the repaired prices. Among companies it touched one share while it was in a group, Adani Enterprises in June 2015, so large caps for 2013 to 2017 were run again. No choice changed.
+
+**Afterwards.** The owner approved the mix on 25 December 2026. The live screens now suggest 6, 9 and 3 months for strong and average companies in the large, mid and small cap sections, and the plan for that period must pay after costs before the signal can be BUY. The Backtest page starts on the same periods. Settings can change them or go back to a period picked for each share. Weak and unknown companies keep their short trades, and ETFs, penny stocks and new arrivals are unchanged. Two things differ from the test: it gave every company the section's period, whatever its accounts, and its small cap group was the 250 companies after the mid caps, while the live section goes on to the smallest.
+
+**A check made after approval: most of the gain was luck.** While building this, each time limit was moved by up to 10% on 2018 to 2026. Nobody would expect 180 days to behave differently from 189, so a real advantage should survive it.
+
+| | Limits tried, trading days | Return a year | Sharpe | Worst fall |
+|---|---|---|---|---|
+| Mid caps, 6 months | 114, **120**, 126, 132 | 10.7%, **10.7%**, 9.9%, 10.5% | average 0.36 | average -23% |
+| Mid caps, 9 months | 170, 180, **189**, 198, 208 | 11.9%, 7.6%, **12.1%**, 8.3%, 7.3% | average 0.32 | average -19% |
+| Small caps, 6 months | 114, **120**, 126, 132 | 10.4%, **12.4%**, 13.8%, 12.8% | average 0.54 | average -21% |
+| Small caps, 3 months | 57, 60, **63**, 66, 69 | 13.1%, 8.9%, **15.1%**, 16.7%, 17.0% | average 0.54 | average -32% |
+
+The limits in bold are the ones that were tested. For large caps, 126 days made 8.7% a year against 10.1% for 120.
+
+- **Mid caps:** 189 days was the best of five neighbours. On average 9 months made 9.5% a year, less than the 10.4% of 6 months. The pass above does not hold up.
+- **Small caps:** 3 months made more on average (14.1% v 12.4%), but with the same Sharpe and falls 11 points deeper. It is more risk for more return, not a better plan.
+- **6 months against swing:** this still stands. Every 6 month limit in every section made 8.7% or more, against 5% to 6% for swing.
+
+**Lesson.** One result can move by 5 to 8 points a year for no reason at all, because a few trades end on different days. The 21-day resampling did not show this, because it shuffles the results of one set of trades. From now on a rule is judged by the average of close neighbours, not by one setting.
+
+**Final decision.** On seeing this, the owner put every section back on 6 months. Settings can still change it.
+
+## 6. Short selling for one day (25 December 2026)
+
+**Idea.** NSE's cash market allows a short sale only if it is bought back the same day. Can falling shares be shorted at the open and bought back by the close for a profit after costs?
+
+**Rules, fixed before testing.** Signals from the evening before, sell at the next open, buy back at the close. Costs are Zerodha's intraday charges on Rs 50,000 plus 0.10% slippage on each side. Three tries.
+
+- **S1, steady fall.** Close below its 20-day average, that below the 50-day average, both lower than ten days ago, and at least 30% of the last 20 days' movement was in one direction, down.
+- **S2, votes.** The engine's score is in the lowest tenth of the group that day.
+- **S3, both.**
+
+The rule with the best average result after costs in 2008 to 2017 goes forward.
+
+**Pass marks, on 2018 to 2026.**
+
+1. The average trade makes money after costs in at least two of three groups, with a t-value of 2 or more over all days together.
+2. It beats shorting every share in the group on the same days.
+
+The owner has asked for SELL signals whatever this shows. If the test fails, the screen must say so.
+
+**Result: rejected. S3 went forward, failed mark 1 and passed mark 2. The SELL signal stays, as the owner asked, and the screen says that such trades lost money.**
+
+Average result of one trade after costs. Costs take 0.31% of each trade.
+
+| | Large | Mid | Small | All days, t-value |
+|---|---|---|---|---|
+| Choosing, 2008-2017: S1 | -0.05% | +0.05% | +0.14% | 1.8 |
+| S2 | -0.07% | +0.06% | +0.18% | 2.7 |
+| **S3** | -0.01% | +0.10% | +0.23% | 3.8 |
+| Every share shorted | -0.16% | -0.11% | -0.06% | -3.6 |
+| **The check, 2018-2026: S3** | -0.22% | -0.09% | -0.04% | -2.8 |
+| Every share shorted | -0.21% | -0.17% | -0.11% | -7.2 |
+
+| Mark | S3 |
+|---|---|
+| 1. Makes money after costs in two of three groups | **Fail: loses in all three** |
+| 2. Beats shorting every share on the same days | Pass: -0.08% v -0.15% a day |
+
+**How far to trust it.**
+
+- It is 45,581 trades over 2,173 days, so the loss is not bad luck.
+- The falling shares did keep falling a little during the day, by 0.09% to 0.27%. Costs are bigger than that.
+- Leaving out shares that are hard to trade makes it worse (-0.11% a day). The gain that looked best in 2008 to 2017 came mostly from shares too thinly traded to short safely.
+- The test holds from open to close. The live plan adds a stop loss and a target, which were not tested.
+
+**Lesson.** A steady fall is a good reason not to buy. It is not enough of an edge to pay for a same-day trade.
+
+**The yellow AVOID mark.** It marks shares whose last 60 days led nowhere (net move at most 15% of all movement) and that crossed their 20-day average at least 10 times. The two limits were set only so that it marks about one share in seven. On 2008 to 2017 the engine's votes were right just as often on those shares as on the rest (52% each), so the mark describes a messy recent chart. It does not predict more surprises.
+
+## 7. Does watching all day help? The live bot (25 December 2026)
+
+**Idea, from the owner.** A bot that stays on during market hours and keeps saying buy, sell or hold. It runs the same 20 strategies, with today's unfinished price as the newest day, instead of once a night.
+
+**The bot's rules, fixed before testing.** Every minute the votes are worked out again. They count only when a 15-minute candle closes: 65% or more is a BUY, below 35% ends a holding. Stops, targets and the 6 month plan are today's. Two versions:
+
+- **B1.** One candle close is enough.
+- **B2.** Two candle closes in a row must agree.
+
+**Method.** Real 15-minute candles from Upstox, January 2025 to December 2026. The shares are the 60 busiest companies of the mid cap list that was in force on 1 January 2025, so none is chosen for what it did later. A signal is traded at the open of the next candle, with the same charges and slippage as every other test. The volume of an unfinished day is scaled up by the usual share of a day's trading done by that time. The comparison is the same engine deciding at night and trading at the next open. Each result is the average of four time limits (114, 120, 126 and 132 days), as test 5 taught.
+
+**Choosing.** The version with the better average return in 2025 is used in the app.
+
+**Pass marks for it, on 2026.**
+
+1. Its average return is not more than 2 points below the nightly engine's. The bot need not be better, but it must not cost money.
+2. It changes its signal less than half as often as votes read every 15 minutes without any rule.
+
+Two years and 60 shares cannot prove a profit. This test can only show harm, and how nervous the bot is.
+
+**Results**, each the average of the four time limits, with the lowest and highest in brackets:
+
+| | 2025 | 2026 | Worst fall, 2025 and 2026 | Trades in two years | Signal changes, per share and day |
+|---|---|---|---|---|---|
+| Nightly engine | -5.4% (-6.4 to -4.7) | 2.9% (1.4 to 4.5) | -22%, -13% | 95 | |
+| B1, one close | **0.3%** (-3.6 to 3.8) | **-0.4%** (-2.9 to 3.6) | -23%, -13% | 104 | 0.21 |
+| B2, two closes | -2.5% (-4.4 to -1.3) | 6.2% (4.0 to 7.9) | -24%, -12% | 101 | 0.12 |
+| Votes read with no rule | | | | | 0.59 |
+| The 60 shares, held equally | 3.9% | -2.4% | | | |
+
+**Verdict: B1 is chosen, and it fails the first mark.** It won 2025, but in 2026 it made 3.3 points less than the nightly engine, and the limit was 2. It passes the second mark: it changes its signal about a third as often as votes with no rule.
+
+B2 did better in 2026. It is not used, because picking it now would mean choosing with the answers in sight. Over both years all three made about nothing (-1.3%, -0.1% and 1.9% a year), and four nearly identical time limits differ by up to 7 points in one year. So this does not show that watching all day earns more or less than deciding at night.
+
+**What was built.** The owner saw these results and chose a bot that only shows signals. It makes no trades, not even virtual ones. It uses B1's rules: a Buy at 65%, then Hold, then Sell at the stop, at the target, when the time is over, or below 35%. The page shows Buy or Hold until that Sell, and Sell for the rest of that day.
+
+**The signals on their own.** The same replay without an account, following every Buy in all 60 shares with the 120-day limit. This was measured after the test above, so it describes the past and picks nothing:
+
+| | |
+|---|---|
+| Buys | 439, of which 29% ended higher |
+| Average result, before costs | -0.2% (2025: -0.7%, 2026: 0.2%) |
+| Ended at the target | 71, on average 25.0% higher |
+| Ended at the stop | 48, on average 11.6% lower |
+| Ended because votes fell below 35% | 317, on average 4.3% lower |
+| Ended by the time limit | 3 |
+| Changes of the word, per share and day | 0.06 (the plain words Buy, Watch and Avoid: 0.55) |
+
+A few big winners pay for many small losses, and together they come to about nothing. The Live bot page says so.
+
+**Checks.** The replay's nightly version was compared with the app's own backtest on the same shares, which gave -4.2% and 1.9%. The votes in the replay were compared with full runs of the engine, and were within 0.15 points.

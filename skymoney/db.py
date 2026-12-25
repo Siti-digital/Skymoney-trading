@@ -29,9 +29,17 @@ CREATE TABLE IF NOT EXISTS mom_lots(segment TEXT NOT NULL, symbol TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS mom_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, segment TEXT NOT NULL, symbol TEXT NOT NULL, name TEXT, side TEXT NOT NULL,
   qty REAL NOT NULL, ref REAL NOT NULL, ref_day TEXT NOT NULL, status TEXT NOT NULL, note TEXT, placed REAL NOT NULL, done REAL, fill REAL, fees REAL, pnl REAL);
 CREATE TABLE IF NOT EXISTS mom_days(segment TEXT NOT NULL, day TEXT NOT NULL, value REAL NOT NULL, nifty REAL NOT NULL, PRIMARY KEY(segment, day));
+CREATE TABLE IF NOT EXISTS bot_watch(symbol TEXT PRIMARY KEY, added REAL NOT NULL, signal TEXT NOT NULL DEFAULT '', since REAL NOT NULL DEFAULT 0, why TEXT NOT NULL DEFAULT '',
+  call TEXT, ended REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS bot_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, symbol TEXT NOT NULL, was TEXT NOT NULL, now TEXT NOT NULL,
+  price REAL NOT NULL, buy INTEGER NOT NULL, why TEXT, ai TEXT);
+CREATE TABLE IF NOT EXISTS live_plans(symbol TEXT PRIMARY KEY, body TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS live_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS protect(order_id TEXT PRIMARY KEY, body TEXT NOT NULL, status TEXT NOT NULL, at REAL NOT NULL);
 """
+
+# Columns added after the first release. Older files get them on opening, empty.
+ADDED = {"positions": {"plan": "TEXT"}, "orders": {"plan": "TEXT", "short": "INTEGER NOT NULL DEFAULT 0"}}
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -45,6 +53,11 @@ def _connection() -> sqlite3.Connection:
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.executescript(SCHEMA)
+        for table, columns in ADDED.items():
+            have = {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns.items():
+                if name not in have:
+                    _conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     return _conn
 
 

@@ -132,7 +132,7 @@ def holdings() -> list[dict]:
         qty = int(h.get("quantity") or 0) + int(h.get("t1_quantity") or 0)
         if qty > 0:
             out.append({"symbol": plain_symbol(h["tradingsymbol"]), "tradingsymbol": h["tradingsymbol"], "exchange": h.get("exchange", "NSE"), "qty": qty,
-                        "sellable": int(h.get("quantity") or 0) - int(h.get("used_quantity") or 0), "avg": float(h.get("average_price") or 0),
+                        "sellable": int(h.get("quantity") or 0) - int(h.get("used_quantity") or 0), "left": qty - int(h.get("used_quantity") or 0), "avg": float(h.get("average_price") or 0),
                         "price": float(h.get("last_price") or 0), "pnl": float(h.get("pnl") or 0), "isin": h.get("isin", ""), "product": "CNC",
                         "day_pct": h.get("day_change_percentage")})
     return out
@@ -143,6 +143,13 @@ def positions() -> list[dict]:
     return [{"symbol": plain_symbol(p["tradingsymbol"]), "tradingsymbol": p["tradingsymbol"], "exchange": p["exchange"], "qty": int(p["quantity"]),
              "avg": float(p.get("average_price") or 0), "price": float(p.get("last_price") or 0), "pnl": float(p.get("pnl") or 0), "product": p["product"]}
             for p in d.get("net", []) if p.get("quantity")]
+
+
+def intraday() -> dict[str, int]:
+    """Shares traded intraday on NSE today, and how many are open now: below zero when
+    sold short, 0 once closed. One that has not filled yet is not in here."""
+    d = _call("GET", "/portfolio/positions") or {}
+    return {p["tradingsymbol"]: int(p.get("quantity") or 0) for p in d.get("net", []) if p.get("product") == "MIS" and p.get("exchange") == "NSE"}
 
 
 def day_pnl() -> float:
@@ -219,12 +226,23 @@ def cancel_order(variety: str, order_id: str) -> None:
     _call("DELETE", f"/orders/{variety}/{order_id}")
 
 
-def place_exit_gtt(tradingsymbol: str, qty: int, last: float, stop: float, stop_limit: float, target: float) -> int:
-    """One-cancels-other: whichever of stop or target trades first sells the shares."""
+def resize_order(o: dict, qty: int) -> None:
+    """Change how many shares a waiting order is for. Everything else stays as it was."""
+    if o["variety"] not in ("regular", "amo") or not str(o["order_id"]).isalnum() or qty <= 0:
+        raise KiteError("Bad order reference")
+    body = {"quantity": qty, "order_type": o["order_type"], "validity": "DAY"} | {k: o[k] for k in ("price", "trigger_price") if o.get(k)}
+    _call("PUT", f"/orders/{o['variety']}/{o['order_id']}", data=body)
+
+
+def place_exit_gtt(tradingsymbol: str, qty: int, last: float, stop: float, stop_limit: float, target: float, replaces: int | None = None) -> int:
+    """One-cancels-other: whichever of stop or target trades first sells the shares.
+    `replaces` changes an existing one in place, so the shares are never unprotected."""
     leg = {"exchange": "NSE", "tradingsymbol": tradingsymbol, "transaction_type": "SELL", "quantity": qty, "order_type": "LIMIT", "product": "CNC"}
     body = {"type": "two-leg",
             "condition": json.dumps({"exchange": "NSE", "tradingsymbol": tradingsymbol, "trigger_values": [stop, target], "last_price": last}),
             "orders": json.dumps([{**leg, "price": stop_limit}, {**leg, "price": target}])}
+    if replaces is not None:
+        return int(_call("PUT", f"/gtt/triggers/{int(replaces)}", data=body)["trigger_id"])
     return int(_call("POST", "/gtt/triggers", data=body)["trigger_id"])
 
 

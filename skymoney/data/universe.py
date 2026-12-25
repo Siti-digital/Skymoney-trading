@@ -101,13 +101,17 @@ def etf_list() -> dict[str, dict]:
 
 
 def _bhav(day: date) -> list[dict] | None:
+    """Everything traded on `day`, or None if the market was shut or the file is not out yet."""
     try:
         raw = get(f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{day:%d%m%Y}.csv", retries=1)
     except NetError as exc:
         if exc.status in (403, 404):
             return None
         raise
-    return _csv(raw)
+    rows = _csv(raw)
+    # On a holiday NSE may publish the day before under the holiday's name, so believe the date inside.
+    inside = rows[0].get("DATE1", "") if rows else ""
+    return None if inside and datetime.strptime(inside, "%d-%b-%Y").date() != day else rows
 
 
 def _row(r: dict) -> dict:
@@ -131,14 +135,32 @@ def latest_bhav() -> dict:
             day = clock.previous_weekday(day)
         raise ValueError("NSE end-of-day file is not available")
     with _lock:
-        return _cached(f"nse_day:{want}", 24 * 5, build)
+        found = _cached(f"nse_file:{want}", 24 * 5, build)
+        if found["day"] != want.isoformat():  # a holiday, or the file is late: look again every half hour
+            found = _cached(f"nse_file:{want}", 0.5, build)
+        return found
+
+
+def day_file(day: date) -> dict | None:
+    """One past session of ordinary shares, or None if the market was shut that day."""
+    rows = _bhav(day)
+    return {f"{r['SYMBOL']}|{r['SERIES']}": _row(r) for r in rows if r["SERIES"] in ("EQ", "BE") and SYMBOL.match(r["SYMBOL"])} if rows else None
 
 
 def market_caps() -> dict[str, float]:
+    """Company sizes. NSE publishes this file a little after the prices, so the one of the day before will do."""
     day = date.fromisoformat(latest_bhav()["day"])
 
     def build():
-        raw = get(f"https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/PR{day:%d%m%y}.zip")
+        at = day
+        for left in range(5, -1, -1):
+            try:
+                raw = get(f"https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/PR{at:%d%m%y}.zip")
+                break
+            except NetError as exc:
+                if exc.status not in (403, 404) or not left:
+                    raise
+                at = clock.previous_weekday(at)
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             info = next(i for i in z.infolist() if i.filename.lower().startswith("mcap"))
             if info.file_size > 20_000_000:

@@ -1,6 +1,8 @@
 """Section lists, Fetch Market, search, indices and the market clock."""
+import io
 import time
-from datetime import datetime
+import zipfile
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -165,3 +167,54 @@ def test_official_close_replaces_the_last_tick(monkeypatch):
     assert indices.settled(indices.NIFTY, quote(2026, 12, 23, 15, 29)) == (25526.0, 0.24, "2026-12-23")
     price, day, _ = indices.settled(indices.NIFTY, quote(2026, 12, 24, 11, 0))
     assert price == 25460 and day == pytest.approx(100 * (25460 / 25526 - 1))
+
+
+HEAD = "SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, CLOSE_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, DELIV_PER\n"
+
+
+@pytest.fixture
+def nse(monkeypatch):
+    """NSE's archive on Christmas Day: yesterday's prices under today's name, and no size file."""
+    files, asked = {"25122026": "24-Dec-2026", "24122026": "24-Dec-2026", "23122026": "23-Dec-2026"}, []
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w") as z:
+        z.writestr("mcap24122026.csv", "Symbol,Market Cap(Rs.)\nINFY,5000\n")
+
+    def get(url, **kw):
+        asked.append(url)
+        for name, inside in files.items():
+            if url.endswith(f"sec_bhavdata_full_{name}.csv"):
+                return (HEAD + f"INFY, EQ, {inside}, 1106.00, 1100, 1110, 1080, 1083.50, 1000, 10, 50\n").encode()
+        if url.endswith("PR241226.zip"):
+            return zipped.getvalue()
+        raise NetError("nsearchives.nseindia.com answered 404", 404)
+    monkeypatch.setattr(universe, "get", get)
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 25, 17, 30, tzinfo=clock.IST))
+    monkeypatch.setattr(db, "refresh_from", 0.0)
+    return files, asked
+
+
+def test_a_holiday_file_with_old_prices_is_not_taken_for_a_new_day(nse):
+    files, asked = nse
+    assert universe.latest_bhav()["day"] == "2026-12-24"
+    assert universe.day_file(date(2026, 12, 25)) is None
+    assert universe.day_file(date(2026, 12, 23))["INFY|EQ"]["close"] == 1083.5
+    assert universe.market_caps() == {"INFY": 5000.0}
+
+
+def test_a_late_file_is_looked_for_again(nse):
+    files, asked = nse
+    universe.latest_bhav()
+    count = len(asked)
+    universe.latest_bhav()
+    assert len(asked) == count  # not on every call
+    files["25122026"] = "25-Dec-2026"  # it was an ordinary day after all, and the real file came later
+    with db.tx() as c:
+        c.execute("UPDATE cache SET at=at-2000 WHERE key LIKE 'nse_file:%'")
+    assert universe.latest_bhav()["day"] == "2026-12-25"
+    assert universe.market_caps() == {"INFY": 5000.0}  # the size file is later still
+    count = len(asked)
+    with db.tx() as c:
+        c.execute("UPDATE cache SET at=at-2000 WHERE key LIKE 'nse_file:%'")
+    universe.latest_bhav()
+    assert len(asked) == count  # today's own file is final

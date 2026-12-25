@@ -14,16 +14,17 @@ from collections import deque
 from datetime import datetime
 from urllib.parse import quote as urlquote
 
-from . import __version__, brain, clock, config, db, momentum, scanner, vault
+from . import __version__, bot, brain, clock, config, db, holding, momentum, movers, scanner, vault
 from .analysis import plan
 from .analysis.strategies import LIBRARY
 from .broker import costs, guard, kite, login, paper
-from .data import feeds, indices, prices, universe
+from .data import chart, feeds, indices, news, prices, universe
 from .net import NetError
 
 log = logging.getLogger("skymoney")
 SYMBOL = re.compile(r"^[A-Z0-9&_-]{1,30}$")
 MOST = 10_000
+SHORT_NOTE = "Same-day short sales like this lost about 0.1% per trade after costs from 2018 to 2026, when tested on thousands of falling shares. Use Sell as a warning to stay out, and try short sales with TEST money first."
 MOST_BACKTEST = 500
 FIRST_YEAR = 2008  # the company lists start here
 KNOWN = (ValueError, RuntimeError, NetError, brain.BrainError, kite.KiteError, guard.GuardError)
@@ -33,6 +34,7 @@ KEY_SHAPES = {
     "kite_api_secret": re.compile(r"^[A-Za-z0-9]{16,128}$"),
     "kite_connect_api_key": re.compile(r"^[A-Za-z0-9]{8,64}$"),
     "kite_connect_api_secret": re.compile(r"^[A-Za-z0-9]{16,128}$"),
+    **{f"{who}_api_key": re.compile(r"^[A-Za-z0-9_\-.]{20,300}$") for who in brain.CLOUD},
 }
 
 
@@ -213,7 +215,7 @@ class Api:
             return out
         acct = paper.summary(self._lookup)
         return {p["symbol"]: {"qty": p["qty"], "avg": p["avg"], "stop": p["stop"], "target": p["target"], "weight": 100 * p["value"] / max(acct["total"], 1)}
-                for p in acct["positions"]}
+                for p in acct["positions"] if p["qty"] > 0}
 
     def _capital(self) -> tuple[float, float]:
         if guard.power_on():
@@ -225,37 +227,50 @@ class Api:
     def _watch(self) -> None:
         """Background loop: fills TEST orders, watches exits, protects real buys."""
         caught_up, looked = False, None
+
+        def real():
+            if kite.connected():
+                for text in guard.protect_filled():
+                    self._notify(text, "bad" if any(x in text for x in ("FAILED", "NO STOP LOSS", "heck in Kite", "Place it in Kite")) else "good")
+
+        def pretend():
+            nonlocal caught_up
+            if not caught_up:
+                n = paper.catch_up()
+                caught_up = True
+                if n:
+                    self._notify(f"{n} TEST position{'s' if n > 1 else ''} hit a stop or target while the app was closed")
+            before = db.one("SELECT COALESCE(MAX(done),0) AS t FROM orders")["t"]
+            if paper.step(self._lookup):
+                for o in db.rows("SELECT * FROM orders WHERE done>? OR (done=? AND status!='PENDING') ORDER BY id DESC LIMIT 5", (before, before)):
+                    if o["status"] == "FILLED":
+                        self._notify(f"TEST {o['side'].lower()} filled: {o['qty']:g} {o['symbol']} at ₹{o['fill']:,.2f}" + (f" ({o['note']})" if o["note"] != "Filled" else ""))
+                    elif o["status"] == "REJECTED":
+                        self._notify(f"TEST order for {o['symbol']} rejected: {o['note']}", "bad")
+
+        def monthly():
+            nonlocal looked
+            if looked != clock.last_close_time():
+                looked = clock.last_close_time()
+                for text in momentum.daily():
+                    self._notify(text)
+            filled = momentum.step(self._lookup)
+            if filled:
+                self._notify(f"Momentum: {filled} TEST order{'s' if filled > 1 else ''} done")
+
         while not self._stop.wait(3):
-            try:
-                if not caught_up:
-                    n = paper.catch_up()
-                    caught_up = True
-                    if n:
-                        self._notify(f"{n} TEST position{'s' if n > 1 else ''} hit a stop or target while the app was closed")
-                before = db.one("SELECT COALESCE(MAX(done),0) AS t FROM orders")["t"]
-                if paper.step(self._lookup):
-                    for o in db.rows("SELECT * FROM orders WHERE done>? OR (done=? AND status!='PENDING') ORDER BY id DESC LIMIT 5", (before, before)):
-                        if o["status"] == "FILLED":
-                            self._notify(f"TEST {o['side'].lower()} filled: {o['qty']:g} {o['symbol']} at ₹{o['fill']:,.2f}" + (f" ({o['note']})" if o["side"] == "SELL" else ""))
-                        elif o["status"] == "REJECTED":
-                            self._notify(f"TEST order for {o['symbol']} rejected: {o['note']}", "bad")
-                if looked != clock.last_close_time():
-                    looked = clock.last_close_time()
-                    for text in momentum.daily():
-                        self._notify(text)
-                filled = momentum.step(self._lookup)
-                if filled:
-                    self._notify(f"Momentum: {filled} TEST order{'s' if filled > 1 else ''} done")
-                if kite.connected():
-                    for text in guard.protect_filled():
-                        self._notify(text, "bad" if "FAILED" in text or "check in Kite" in text or "could not find" in text else "good")
-            except Exception as exc:
-                log.warning("Watcher: %s", type(exc).__name__)
+            for work in (real, pretend, monthly):  # real money first, and a fault in one never stops the others
+                try:
+                    work()
+                except Exception as exc:
+                    log.warning("Watcher, %s: %s", work.__name__, type(exc).__name__)
 
     def _start(self) -> None:
         paper.account()
         threading.Thread(target=self._warm, daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
+        threading.Thread(target=movers.loop, args=(self._stop,), daemon=True).start()
+        bot.start(self._stop, self._notify, self._owned)
 
     def _warm(self) -> None:
         try:
@@ -273,7 +288,7 @@ class Api:
         expiry = feeds.token_expiry(token) if token else 0
         return {"upstox": bool(token), "upstox_days": round((expiry - time.time()) / 86400) if expiry else None,
                 "kite": kite.connected(), "plans": {p: {"keys": kite.has_keys(p), "on": kite.connected(p)} for p in kite.PLANS}, "login": dict(login.status),
-                "vault": vault.persistent(), "callback": f"http://127.0.0.1:{config.get('kite_callback_port')}/kite"}
+                "ai": {who: bool(vault.get(f"{who}_api_key")) for who in brain.CLOUD}, "vault": vault.persistent(), "callback": f"http://127.0.0.1:{config.get('kite_callback_port')}/kite"}
 
     # ---------- screen state ----------
 
@@ -281,7 +296,9 @@ class Api:
     def boot(self):
         return {"version": __version__, "segments": universe.SEGMENTS, "settings": config.load(), "limits": {k: list(v[1:]) for k, v in config.SPEC.items()},
                 "strategies": [{"key": s.key, "label": s.label, "family": s.family, "idea": s.idea} for s in LIBRARY],
-                "styles": {k: s.label for k, s in plan.STYLES.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "backtest_years": [FIRST_YEAR, clock.now().year]}
+                "styles": {k: s.label for k, s in plan.STYLES.items()}, "periods": {k: {"label": s.label, "days": s.days} for k, s in plan.PERIODS.items()},
+                "family": {k: list(v) for k, v in plan.FAMILY.items()}, "spans": {k: v[1] > 0 for k, v in chart.SPANS.items()},
+                "short_note": SHORT_NOTE, "ai": {k: {"label": c["label"], "maker": c["maker"]} for k, c in brain.CLOUD.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "backtest_years": [FIRST_YEAR, clock.now().year]}
 
     @call
     def state(self, since=0):
@@ -294,7 +311,7 @@ class Api:
             fresh = [n for n in self._notices if n["id"] > int(since)]
         out = {"power": guard.power_on(), "halted": guard.halted(), **_market(found.get("^NSEI")), "feed": feed.name, "feed_short": feed.short, "feed_note": feeds.standby(),
                "tick_at": tick, "tick_age": time.time() - tick if tick else None, "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh,
-               "scan_at": scanner.current.at, "momentum_at": momentum.changed, "backtest_at": scanner.last_backtest.get("at", 0), "connections": self._connections(),
+               "scan_at": scanner.current.at, "momentum_at": momentum.changed, "backtest_at": scanner.last_backtest.get("at", 0), "review_at": scanner.last_review.get("at", 0), "movers_at": movers.board["at"], "connections": self._connections(),
                "lists_at": self._lists_at, "fetch_at": scanner.last_fetch.get("at", 0), "indices": [
                    {"label": label, "price": v[0] if v else None, "day": v[1] if v else None} for label, v in top]}
         try:
@@ -307,6 +324,55 @@ class Api:
         except KNOWN as exc:
             out["money"], out["money_error"] = None, str(exc)
         return out
+
+    # ---------- top performers, charts and news ----------
+
+    @call
+    def movers(self, fresh=False):
+        if fresh is True:
+            movers.refresh()
+        out, seen = movers.view(), {r["symbol"]: r["action"] for r in scanner.current.rows}
+        for part in (out["today"], out["before"]):
+            for side in ("up", "down") if part else ():
+                for r in part[side]:
+                    r["verdict"] = seen.get(r["symbol"])
+        return out
+
+    @call
+    def market_news(self):
+        return news.market()
+
+    @call
+    def chart(self, kind, symbol, span):
+        """Candles for any instrument, with your own orders and exits to draw on them."""
+        if kind == "index":
+            item = next((i for i in indices.LIVE if i["name"].lower() == str(symbol)[:100].lower()), None)
+            if not item:
+                raise ValueError("This index has no price chart")
+            return {**chart.candles(item, span), "marks": None}
+        item = self._item(symbol)
+        return {**chart.candles(item, span), "marks": self._marks(item["symbol"])}
+
+    def _marks(self, symbol: str) -> dict | None:
+        """Where you got in, where you get out, and what is still waiting."""
+        out = {"entry": None, "stop": None, "target": None, "qty": 0, "opened": None, "orders": []}
+        try:
+            if guard.power_on():
+                acct = self._live_account()
+                own = next((h for h in [*acct["holdings"], *acct["positions"]] if h["symbol"] == symbol), None)
+                if own:
+                    out.update(entry=own["avg"], qty=own["qty"], **{k: (self._owned().get(symbol) or {}).get(k) for k in ("stop", "target")})
+                out["orders"] = [{"side": o["transaction_type"], "price": o["trigger_price"] or o["price"], "qty": o["quantity"]} for o in kite.orders()
+                                 if kite.plain_symbol(o["tradingsymbol"]) == symbol and o["status"] in ("OPEN", "TRIGGER PENDING", "AMO REQ RECEIVED") and (o["price"] or o["trigger_price"])]
+            else:
+                own = db.one("SELECT * FROM positions WHERE symbol=?", (symbol,))
+                if own:
+                    out.update(entry=own["avg"], stop=own["stop"], target=own["target"], qty=own["qty"], opened=own["opened"])
+                out["orders"] = [{"side": o["side"], "price": o["price"], "stop": o["stop"], "target": o["target"], "qty": o["qty"]}
+                                 for o in db.rows("SELECT * FROM orders WHERE symbol=? AND status='PENDING'", (symbol,))]
+        except KNOWN as exc:
+            log.warning("Chart lines: %s", type(exc).__name__)
+        return out if out["qty"] or out["orders"] else None
 
     # ---------- lists and search ----------
 
@@ -417,6 +483,17 @@ class Api:
         return brain.models()
 
     @call
+    def ollama(self, start=False):
+        """Is the local AI running, and what can it run? Starts it when asked."""
+        return brain.start_ollama() if start is True else brain.ollama()
+
+    @call
+    def cloud_models(self, who):
+        if who not in brain.CLOUD:
+            raise ValueError("Unknown AI company")
+        return brain.cloud_models(who)
+
+    @call
     def quote(self, symbol):
         item = self._item(symbol)
         q = feeds.quotes([item]).get(symbol)
@@ -430,14 +507,15 @@ class Api:
         return out
 
     @call
-    def size(self, symbol, price, stop):
+    def size(self, symbol, price, stop, short=False):
         item, price, stop = self._item(symbol), _price(price), _price(stop)
         if price is None:
             raise ValueError("Enter a price")
         total, cash = self._capital()
         if stop is None:
             return {"qty": int(min(total * config.get("max_position_pct") / 100, cash) / price), "limit": "maximum position"}
-        return plan.size(price, stop, total, cash, config.get("risk_per_trade_pct"), config.get("max_position_pct"), item.get("turnover", 0))
+        return plan.size(price, stop, total, cash, config.get("risk_per_trade_pct"), config.get("max_position_pct"), item.get("turnover", 0),
+                         "SELL" if short is True else "BUY")
 
     # ---------- backtest ----------
 
@@ -449,7 +527,7 @@ class Api:
         if segment in ("bond", "mf", "new"):
             raise ValueError("Backtests need years of daily trading: use a stock or ETF section")
         shape = {"enter": (0.5, 0.95, float), "max_positions": (1, 50, int), "stop_atr": (0.5, 8, float), "target_r": (0.5, 8, float), "max_days": (2, 250, int),
-                 "risk_pct": (0.1, 5, float)}
+                 "risk_pct": (0.1, 5, float), "futures": (500, 10_000, int)}
         options = dict(options or {})
         years, this_year = options.pop("years", None), clock.now().year
         if years is not None:
@@ -458,8 +536,10 @@ class Api:
             years = (int(years[0]), int(years[1]))
             if not FIRST_YEAR <= years[0] <= years[1] <= this_year:
                 raise ValueError(f"Choose years from {FIRST_YEAR} to {this_year}, with the start before the end")
-        clean = {"exits": options.pop("exits", "positional")}
-        if clean["exits"] not in ("fixed", "short", "swing", "positional"):
+        usual = scanner.usual_hold(segment)
+        # The diary tested six months as the positional plan, so a backtest starts on that one.
+        clean = {"exits": options.pop("exits", None) or (usual if usual and usual != "6M" else "positional")}
+        if clean["exits"] not in ("fixed", *plan.EVERY) or clean["exits"] == "intraday":
             raise ValueError("Unknown exit rule")
         for k, v in options.items():
             if k not in shape or isinstance(v, bool) or not isinstance(v, (int, float)) or not shape[k][0] <= v <= shape[k][1]:
@@ -476,25 +556,54 @@ class Api:
     @call
     def portfolio(self):
         if guard.power_on():
-            acct = self._live_account(force=True)
-            return {"power": True, **acct, "orders": kite.orders(), "gtts": kite.gtts()}
+            acct, plans, owned = self._live_account(force=True), {r["symbol"]: r for r in db.rows("SELECT * FROM live_plans")}, self._owned()
+            orders = kite.orders()
+            guards = {o["tradingsymbol"]: o["trigger_price"] for o in orders if o["order_type"] in guard.STOPS and o["product"] == "MIS" and o["status"] not in guard.FINAL}
+            for h in [*acct["holdings"], *acct["positions"]]:
+                kept, exits = plans.get(h["symbol"]), owned.get(h["symbol"], {}) if h["product"] != "MIS" else {"stop": guards.get(h["tradingsymbol"])}
+                h.update(plan=holding.describe(kept["body"], kept["at"]) if kept and h["product"] != "MIS" else None, stop=exits.get("stop"), target=exits.get("target"))
+            return {"power": True, **acct, "orders": orders, "gtts": kite.gtts()}
         return {"power": False, **paper.summary(self._lookup), "orders": db.rows("SELECT * FROM orders ORDER BY id DESC LIMIT 200")}
 
     @call
-    def test_order(self, symbol, side, qty, kind, limit, product, stop, target):
+    def test_order(self, symbol, side, qty, kind, limit, product, stop, target, why=None, short=False):
         if guard.power_on():
             raise ValueError("You are in POWER mode")
         if isinstance(qty, bool) or not isinstance(qty, (int, float)):
             raise ValueError("Enter a quantity")
-        return paper.place(self._item(symbol), side, float(qty), kind, _price(limit), product, _price(stop), _price(target))
+        return paper.place(self._item(symbol), side, float(qty), kind, _price(limit), product, _price(stop), _price(target), holding.clean(why), short is True)
 
     @call
     def test_cancel(self, order_id):
         paper.cancel(int(order_id))
 
     @call
-    def test_exits(self, symbol, stop, target):
-        paper.set_exits(_symbol(symbol), _price(stop), _price(target))
+    def test_exits(self, symbol, stop, target, why=None):
+        """Move the exits of a TEST position, and its holding period when `why` names one."""
+        item, why = self._item(symbol), holding.clean(why)
+        q = feeds.quotes([item]).get(symbol) if why and item["kind"] in ("equity", "etf") else None
+        paper.set_exits(symbol, _price(stop), _price(target), why, q.price if q else None)
+
+    @call
+    def reanalyze(self, symbol=""):
+        """Check one holding, or all of them, from today's prices. The answer comes through `review`."""
+        only = _symbol(symbol) if symbol else ""
+        if guard.power_on():
+            acct, plans, owned = self._live_account(force=True), {r["symbol"]: r for r in db.rows("SELECT * FROM live_plans")}, self._owned()
+            held = [{**h, "stop": owned.get(h["symbol"], {}).get("stop"), "target": owned.get(h["symbol"], {}).get("target"),
+                     "plan": holding.describe(plans[h["symbol"]]["body"], plans[h["symbol"]]["at"]) if h["symbol"] in plans else None}
+                    for h in [*acct["holdings"], *acct["positions"]]]
+        else:
+            held = paper.summary(self._lookup)["positions"]
+        held = [{**{k: h.get(k) for k in ("symbol", "avg", "qty", "stop", "target", "plan", "product")}, "kind": (self._lookup(h["symbol"]) or {}).get("kind", "")}
+                for h in held if not only or h["symbol"] == only]
+        if not held:
+            raise ValueError("You do not hold that" if only else "Nothing held yet")
+        return scanner.job.start("review", lambda: scanner.reanalyze(held))
+
+    @call
+    def review(self):
+        return scanner.last_review or None
 
     @call
     def test_reset(self, phrase):
@@ -532,6 +641,35 @@ class Api:
             raise ValueError("Something is still running. Let it finish first")
         momentum.reset(self._group(segment))
 
+    # ---------- the live bot, which only shows signals ----------
+
+    @call
+    def bot(self):
+        return bot.view()
+
+    @call
+    def bot_votes(self, symbol):
+        return bot.strategies(_symbol(symbol))
+
+    @call
+    def bot_add(self, what):
+        """`what` is a list of symbols, "mine" for the portfolio or "buys" for the newest analysis."""
+        if what == "mine":
+            names = [s for s in self._owned() if scanner._home(s)]
+        elif what == "buys":
+            names = [r["symbol"] for r in scanner.current.rows if r["action"] == "BUY" and r["kind"] in ("equity", "etf")]
+        elif isinstance(what, list) and 0 < len(what) <= bot.MOST:
+            names = [self._item(s)["symbol"] for s in what]
+        else:
+            raise ValueError("Choose a share to add")
+        if not names:
+            raise ValueError("There are no shares in your portfolio" if what == "mine" else "The newest analysis has no BUY. Analyse a section first")
+        return bot.add(names)
+
+    @call
+    def bot_remove(self, symbol):
+        bot.remove(_symbol(symbol))
+
     # ---------- POWER account ----------
 
     @call
@@ -546,10 +684,15 @@ class Api:
         return guard.halt()
 
     @call
-    def prepare_order(self, symbol, side, qty, kind, limit, product, stop, target):
+    def prepare_order(self, symbol, side, qty, kind, limit, product, stop, target, why=None, short=False):
         item = self._item(symbol)
         q = feeds.quotes([item], 1.0).get(symbol)
-        return guard.prepare(item, side, qty, kind, _price(limit), product, _price(stop), _price(target), q)
+        return guard.prepare(item, side, qty, kind, _price(limit), product, _price(stop), _price(target), q, holding.clean(why), short is True)
+
+    @call
+    def prepare_exits(self, symbol, stop, target, why=None):
+        item = self._item(symbol)
+        return guard.prepare_exits(item, _price(stop), _price(target), feeds.quotes([item], 1.0).get(symbol), holding.clean(why))
 
     @call
     def confirm_order(self, ticket):
@@ -558,9 +701,9 @@ class Api:
         return out
 
     @call
-    def cancel_live(self, variety, order_id):
-        kite.cancel_order(str(variety), str(order_id))
-        db.log_live("cancel", {"order_id": str(order_id)})
+    def cancel_live(self, order_id):
+        guard.cancel(str(order_id))
+        self._live_at = 0
 
     # ---------- settings ----------
 
@@ -607,6 +750,13 @@ class Api:
                 raise ValueError("Saved, but Upstox sent no prices. Try again when the market is open")
             if config.get("feed") == "public":
                 config.update({"feed": "upstox"})
+        elif name.removesuffix("_api_key") in brain.CLOUD:
+            who = name.removesuffix("_api_key")
+            found = brain.cloud_models(who, value)  # also proves the key works
+            vault.put(name, value)
+            if found and config.get(f"ai_model_{who}") not in found:
+                config.update({f"ai_model_{who}": found[0]})
+            return
         else:
             if name.endswith("_api_key") and vault.get(name) not in (None, value):
                 self._leave_kite("connect" if "connect" in name else "personal")
@@ -619,6 +769,10 @@ class Api:
             gone = vault.drop(name)
             if config.get("feed") == "upstox":
                 config.update({"feed": "public"})
+        elif str(name).removesuffix("_api_key") in brain.CLOUD:
+            gone = vault.drop(name)
+            if config.get("ai_provider") == name.removesuffix("_api_key"):
+                config.update({"ai_provider": "ollama"})
         elif name in ("kite", "kite_connect"):
             plan = "connect" if name == "kite_connect" else "personal"
             self._leave_kite(plan)
@@ -657,7 +811,8 @@ class Api:
     def open_link(self, kind, symbol=""):
         """Opens the normal browser, only at addresses built here."""
         fixed = {"upstox_token": "https://account.upstox.com/developer/apps", "upstox_signup": "https://upstox.com/open-demat-account/",
-                 "kite_apps": "https://developers.kite.trade/apps", "kite": "https://kite.zerodha.com/", "coin": "https://coin.zerodha.com/"}
+                 "kite_apps": "https://developers.kite.trade/apps", "kite": "https://kite.zerodha.com/", "coin": "https://coin.zerodha.com/", "ollama": "https://ollama.com/download",
+                 **{f"{who}_keys": c["keys"] for who, c in brain.CLOUD.items()}}
         if kind == "cdsl":
             url, self._cdsl = self._cdsl, ""
             if not url.startswith("https://kite.zerodha.com/connect/portfolio/authorise/"):

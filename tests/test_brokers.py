@@ -97,6 +97,9 @@ def test_waiting_orders_reserve_cash(market):
 
 # ---------- real money ----------
 
+BLANK = {"tradingsymbol": "ABC", "exchange": "NSE", "product": "MIS", "variety": "regular", "order_type": "LIMIT", "quantity": 10, "filled_quantity": 0, "tag": ""}
+
+
 @pytest.fixture
 def zerodha(monkeypatch):
     """Zerodha replaced by a recorder. Nothing here can reach the real one."""
@@ -107,7 +110,8 @@ def zerodha(monkeypatch):
     monkeypatch.setattr(kite, "day_pnl", lambda: state["day_pnl"])
     monkeypatch.setattr(kite, "holdings", lambda: state["holdings"])
     monkeypatch.setattr(kite, "positions", lambda: state["positions"])
-    monkeypatch.setattr(kite, "orders", lambda: state["orders"])
+    monkeypatch.setattr(kite, "orders", lambda: [BLANK | o for o in state["orders"]])
+    monkeypatch.setattr(kite, "intraday", lambda: {p["tradingsymbol"]: p["qty"] for p in state["positions"] if p["product"] == "MIS"})
     monkeypatch.setattr(kite, "instruments", lambda: {"ABC": {"tick": 0.05, "token": 1, "lot": 1}})
     monkeypatch.setattr(kite, "place_order", lambda *a, **k: calls.append(("order", a, k)) or "OID1")
     monkeypatch.setattr(kite, "place_exit_gtt", lambda *a, **k: calls.append(("gtt", a)) or 7)
@@ -183,7 +187,7 @@ def test_market_order_needs_a_live_price(zerodha, monkeypatch):
 
 
 def test_limits_stop_buying_but_never_selling(zerodha):
-    zerodha["holdings"] = [{"tradingsymbol": "ABC", "sellable": 50}]
+    zerodha["holdings"] = [{"tradingsymbol": "ABC", "sellable": 50, "left": 50}]
     guard.set_power(True, "POWER")
     zerodha["day_pnl"] = -config.get("power_max_daily_loss")
     with pytest.raises(guard.GuardError):
@@ -262,7 +266,7 @@ def test_sign_in_rejects_a_forged_redirect(monkeypatch):
     login.status.update(state="idle", message="")
     url = login.begin(port, "personal")
     state = url.split("state%3D")[1]
-    for query, host in ((f"/kite?request_token=evil&state=wrong", None), (f"/kite?request_token=evil&state={state}", "evil.example")):
+    for query, host in (("/kite?request_token=evil&state=wrong", None), (f"/kite?request_token=evil&state={state}", "evil.example")):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{query}", headers={"Host": host} if host else {})
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(req, timeout=5)
