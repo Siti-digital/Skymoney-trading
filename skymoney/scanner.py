@@ -168,7 +168,7 @@ def _row(s: Scan, item: dict, quotes, navs, own) -> dict:
     else:
         style, why = plan.choose_style(health["verdict"], 100 * unit / price, turnover, item["series"])
     zones = plan.levels(f, price)
-    made = plan.make(f, symbol, price, style, past["mean"], cost_of(item["kind"], "MIS" if style == "intraday" else "CNC"), zones)
+    made = plan.make(f, symbol, price, style, past["mean"], cost_of(item["kind"], "MIS" if style == "intraday" else "CNC"), zones, config.get("futures"))
     bull, bear, hold = (float(x[symbol].iloc[-1]) for x in (s.signals.bull, s.signals.bear, s.signals.hold))
     warnings = list(health["flags"][:3])
     premium = None
@@ -345,7 +345,7 @@ def detail(symbol: str) -> dict:
         for key in plan.STYLES:
             if key == "intraday" and current.items[symbol]["series"] != "EQ":
                 continue
-            made = plan.make(f, symbol, row["price"], key, edge["mean"], cost_of(row["kind"], "MIS" if key == "intraday" else "CNC"), out["zones"])
+            made = plan.make(f, symbol, row["price"], key, edge["mean"], cost_of(row["kind"], "MIS" if key == "intraday" else "CNC"), out["zones"], config.get("futures"))
             if made:
                 out["plans"][key] = made
     return out

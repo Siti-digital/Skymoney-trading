@@ -16,7 +16,7 @@ import pandas as pd
 
 from .ensemble import HORIZON
 
-PATHS = 1200
+PATHS = 1200  # simulated futures in a backtest, which needs thousands of plans. Live plans use the "futures" setting
 MAX_RR = 3.0  # far targets look good on paper and almost never fill
 
 
@@ -88,7 +88,7 @@ def levels(f: pd.DataFrame, price: float) -> dict:
     return {"support": below[:6], "resistance": above[:6], "atr": unit}
 
 
-def _futures(f: pd.DataFrame, days: int, drift: float, seed: int):
+def _futures(f: pd.DataFrame, days: int, drift: float, seed: int, paths: int = PATHS):
     """Simulated paths: real days replayed in random 5-day blocks, so gaps, wide
     ranges and quiet spells keep their true shape. Volatility is scaled to today's."""
     f = f.iloc[-300:]
@@ -102,10 +102,10 @@ def _futures(f: pd.DataFrame, days: int, drift: float, seed: int):
     r = (r - close.mean()) * scale + drift
     rng = np.random.default_rng(seed)
     blocks = math.ceil(days / 5)
-    start = rng.integers(0, max(1, len(r) - 5), size=(PATHS, blocks))
-    pick = (start[:, :, None] + np.arange(5)).reshape(PATHS, -1)[:, :days] % len(r)
+    start = rng.integers(0, max(1, len(r) - 5), size=(paths, blocks))
+    pick = (start[:, :, None] + np.arange(5)).reshape(paths, -1)[:, :days] % len(r)
     end = np.cumsum(r[pick, 3], axis=1)
-    begin = np.hstack([np.zeros((PATHS, 1)), end[:, :-1]])
+    begin = np.hstack([np.zeros((paths, 1)), end[:, :-1]])
     return {"open": np.exp(begin + r[pick, 0]), "high": np.exp(begin + r[pick, 1]), "low": np.exp(begin + r[pick, 2]), "close": np.exp(end)}
 
 
@@ -118,7 +118,7 @@ def _first(hit: np.ndarray, days: int) -> np.ndarray:
 def _outcome(sim: dict, stop: float, target: float, day_s: np.ndarray, day_t: np.ndarray, cost: float, days: int) -> dict:
     """stop and target are ratios to entry. If one day touches both, assume the stop."""
     win, loss = day_t < day_s, (day_s <= day_t) & (day_s <= days)
-    row = np.arange(PATHS)
+    row = np.arange(len(day_s))
     gap = np.minimum(stop, sim["open"][row, np.minimum(day_s, days - 1)])  # a gap down fills worse than the stop
     result = np.where(win, target, np.where(loss, gap, sim["close"][:, -1])) - 1 - cost
     held = np.minimum(np.minimum(day_t, day_s) + 1, days)
@@ -128,7 +128,7 @@ def _outcome(sim: dict, stop: float, target: float, day_s: np.ndarray, day_t: np
             "high_days": int(np.percentile(held[win] if win.sum() > 20 else held, 80))}
 
 
-def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float, cost: float, zones: dict | None = None) -> dict | None:
+def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float, cost: float, zones: dict | None = None, paths: int = PATHS) -> dict | None:
     """`edge` is the calibrated average return over HORIZON days for this score."""
     style = STYLES[style_key]
     if len(f) < 25 or price <= 0:
@@ -137,7 +137,7 @@ def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float
     unit = zones["atr"]
     # Half the measured edge: past averages always flatter the future.
     drift = float(np.clip(0.5 * edge / HORIZON, -0.0015, 0.0015))
-    sim = _futures(f, style.days, drift, zlib.crc32(symbol.encode()))
+    sim = _futures(f, style.days, drift, zlib.crc32(symbol.encode()), paths)
     if sim is None:
         return None
     stops = [(price - m * unit, "volatility") for m in np.linspace(style.min_stop, style.max_stop, 4)]
@@ -173,7 +173,7 @@ def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float
             "p_target": round(best["p_target"], 3), "p_stop": round(best["p_stop"], 3), "ev_pct": round(100 * best["ev"], 2),
             "days": best["days"], "low_days": best["low_days"], "high_days": best["high_days"], "max_days": style.days,
             "risk_pct": round(100 * (price - stop) / price, 2), "gain_pct": round(100 * (target - price) / price, 2),
-            "sim": "simulated from this stock's last 300 days"}
+            "sim": f"{paths:,} simulated futures from this stock's last 300 days"}
 
 
 def choose_style(verdict: str, atr_pct: float, turnover: float, series: str) -> tuple[str, str]:

@@ -56,7 +56,7 @@ Mutual funds and bonds are ranked for research. Mutual fund orders are placed in
 1. **Company accounts** (profitability, growth, debt, cash, valuation) give Strong, Average or Weak.
 2. **Style.** Strong and average companies suit holding for months, because costs eat most of what shorter trades make. Weak ones that trade heavily and move a lot suit short trades of days to a few weeks. Weak and thinly traded ones are avoided.
 3. **Twenty price strategies** vote. Each one's weight comes from how well it has ranked the stocks in that section so far, using only results known at the time.
-4. **Plan.** Target and stop come from support, resistance and simulated price paths. Position size follows the risk per trade in Settings.
+4. **Plan.** Target and stop come from support, resistance and simulated price paths. The number of simulated futures is in Settings, 500 to 10,000. More makes the "hits target first" chance steadier, not higher. Backtests always use 1,200. Position size follows the risk per trade in Settings.
 5. **AI review** explains the case, can move the vote by at most five points, and can pick between stop and target levels already calculated. It cannot invent a price or place an order.
 
 A "90% buy" vote means the strategies agree. It does **not** mean a 90% chance of profit.
