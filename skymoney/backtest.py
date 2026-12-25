@@ -34,7 +34,8 @@ class Rules:
     max_positions: int = 10
     risk_pct: float = 1.0
     max_pct: float = 15.0
-    exits: str = "fixed"  # or a key of plan.STYLES: use the live plan for that holding time
+    exits: str = "fixed"  # or a key of plan.EVERY: use the live plan for that holding time
+    futures: int = plan.PATHS  # simulated futures behind each live plan
     stop_atr: float = 2.5
     target_r: float = 2.0
     max_days: int = 30
@@ -53,6 +54,7 @@ class Planner:
     def __init__(self, p: Panel, sig: Signals, rules: Rules):
         self.p, self.sig, self.style, self.cost = p, sig, rules.exits, round_trip(rules.kind, "CNC", 50_000, rules.slippage_bps)
         self.composite, self.close = sig.composite.fillna(0).to_numpy(), p.close.to_numpy()
+        self.paths, self.history = rules.futures, max(HISTORY, 2 * plan.EVERY[rules.exits].days + 10)
         self.frames, self.edges, self.done = {}, {}, {}
 
     def __call__(self, t: int, j: int) -> tuple[float, float, int] | None:
@@ -68,9 +70,9 @@ class Planner:
         if quarter not in self.edges:
             self.edges[quarter] = calibrate(self.p, self.sig, self.cost, upto=quarter)
         f = self.frames[j]
-        f = f.iloc[:f.index.searchsorted(self.p.close.index[t])].iloc[-HISTORY:]
+        f = f.iloc[:f.index.searchsorted(self.p.close.index[t])].iloc[-self.history:]
         edge = self.edges[quarter].lookup(float(self.composite[t - 1, j]))["mean"]
-        made = plan.make(f, symbol, float(self.close[t - 1, j]), self.style, edge, self.cost)
+        made = plan.make(f, symbol, float(self.close[t - 1, j]), self.style, edge, self.cost, paths=self.paths)
         # The live screen says WATCH, not BUY, when costs eat the expected gain.
         return (made["stop"], made["target"], made["max_days"]) if made and made["ev_pct"] > 0 else None
 

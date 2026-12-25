@@ -20,8 +20,13 @@ ALLOWED_HOSTS = frozenset({
     "api.mfapi.in",
     "api.upstox.com", "assets.upstox.com",
     "api.kite.trade",
+    # Free headline feeds
+    "economictimes.indiatimes.com", "www.livemint.com", "www.business-standard.com", "www.thehindubusinessline.com",
+    # AI companies, reached only after you save a key for one
+    "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.grok.com", "api.deepseek.com", "openrouter.ai",
 })
 AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+SECRET = ("authorization", "x-api-key", "x-goog-api-key")
 MAX_BYTES = 40 * 1024 * 1024
 
 
@@ -66,7 +71,7 @@ def request(method: str, url: str, *, params=None, data=None, headers=None,
                     target = urljoin(target, resp.headers["Location"])
                     resp.close()
                     # Credentials must never follow a redirect to another host.
-                    if _check(target) != host and headers and "Authorization" in headers:
+                    if _check(target) != host and any(k.lower() in SECRET for k in headers or ()):
                         raise NetError("Blocked a redirect that would leak credentials")
                     hops += 1
                     continue

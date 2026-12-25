@@ -179,3 +179,21 @@ def test_past_groups_are_ranked_and_complete():
     days = pd.DatetimeIndex(["2022-12-30", "2023-01-09", "2024-01-09"])
     t = past.table(past.current(large, date(2022, 8, 1)), days, ["HDFC", "TCS", "NOTREAL"])
     assert t["HDFC"].tolist() == [True, True, False] and t["TCS"].all() and not t["NOTREAL"].any()
+
+
+def test_a_wrong_unit_for_a_few_days_is_not_a_profit():
+    """Yahoo shows some ETFs ten or a hundred times too low, or high, for part of their history."""
+    from skymoney.data.prices import _join_events
+    days = pd.bdate_range("2019-12-02", periods=30)
+    true = np.linspace(100, 110, 30)
+    for wrong in (0.01, 0.1, 10.0):
+        c = true.copy()
+        c[8:15] *= wrong
+        c[20] *= wrong
+        f = pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": 1000.0}, days)
+        g = _join_events(f)
+        assert g["close"].iloc[-1] == pytest.approx(110)
+        assert g["close"].pct_change().abs().max() < 0.02
+        assert g["close"].iloc[0] == pytest.approx(100, rel=0.05)
+    penny = pd.DataFrame({k: [1.0, 1.0, 1.45, 1.4] for k in ("open", "high", "low", "close")} | {"volume": 1.0}, days[:4])
+    assert _join_events(penny) is penny

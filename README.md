@@ -1,6 +1,6 @@
 # Skymoney
 
-A personal desktop trading engine for Indian markets. It reads company accounts first, then prices, and gives a buy, hold and sell vote for each stock with an entry, target, stop loss and expected holding time. A local AI model (Ollama) reviews each case. Nothing runs in the cloud.
+A personal desktop trading engine for Indian markets. It reads company accounts first, then prices, and gives each stock a signal (Buy, Sell, Watch or Avoid) with an entry, target, stop loss and holding time. An AI model reviews each case: a local one through Ollama, or one of your choice with your own key. Nothing runs in the cloud unless you pick a cloud AI.
 
 Personal use only. It is a decision aid, not investment advice, and it can lose money.
 
@@ -12,7 +12,7 @@ Personal use only. It is a decision aid, not investment advice, and it can lose 
 | Linux (x86-64) | `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads about 300 MB once. If system libraries are missing, it prints the one `apt` command to run. Add `--add-to-menu` for a menu entry. |
 | From source | `D:/ai-env/Scripts/python.exe -m skymoney` |
 
-For AI reviews, keep Ollama running with the model chosen in Settings (default `qwen3.5:4b`). Everything else works without it.
+For AI reviews, start Ollama from Settings and pick a model (default `qwen3.5:4b`), or save an API key for Claude, GPT, Gemini, Grok, DeepSeek or OpenRouter. Everything else works without it. A cloud AI is sent public facts about the company you ask about, never your holdings or balance, and its maker bills you for each answer.
 
 ## The two modes
 
@@ -54,16 +54,32 @@ Mutual funds and bonds are ranked for research. Mutual fund orders are placed in
 ## How it decides
 
 1. **Company accounts** (profitability, growth, debt, cash, valuation) give Strong, Average or Weak.
-2. **Style.** Strong and average companies suit holding for months, because costs eat most of what shorter trades make. Weak ones that trade heavily and move a lot suit short trades of days to a few weeks. Weak and thinly traded ones are avoided.
+2. **Style.** Strong and average companies suit holding for months, because costs eat most of what shorter trades make. The usual hold is 6 months, and Settings can change it for each section. ETFs keep swings of a few weeks, because tests gave no clear reason to change them. Penny stocks and new arrivals were not tested, so each share gets its own period there. Weak ones that trade heavily and move a lot suit short trades of days to a few weeks. Weak and thinly traded ones are avoided.
 3. **Twenty price strategies** vote. Each one's weight comes from how well it has ranked the stocks in that section so far, using only results known at the time.
-4. **Plan.** Target and stop come from support, resistance and simulated price paths. The number of simulated futures is in Settings, 500 to 10,000. More makes the "hits target first" chance steadier, not higher. Backtests always use 1,200. Position size follows the risk per trade in Settings.
-5. **AI review** explains the case, can move the vote by at most five points, and can pick between stop and target levels already calculated. It cannot invent a price or place an order.
+4. **News.** Headlines of the past week, from Upstox, four business papers and NSE filings, may move the vote by at most five points. The limit is there because old news cannot be tested.
+5. **Plan.** Target and stop come from support, resistance and simulated price paths. The engine suggests one of four styles and an exact period inside it (1 day to 1 year). You can open all ten periods; five years is never suggested, because it cannot be checked. The number of simulated futures is in Settings, 500 to 10,000, and Backtest has its own. More makes the "hits target first" chance steadier, not higher. Position size follows the risk per trade in Settings.
+6. **AI review** explains the case, reads the headlines, can suggest a holding period, and can pick between stop and target levels already calculated. It never changes the signal, invents a price or places an order.
+
+| Signal | Meaning |
+|---|---|
+| **Buy** (green) | Enough votes, a sound company and a plan that pays after costs. |
+| **Sell** (red) | A steady fall with more sell votes than buy votes. It can be sold short, for the same day only, because that is all NSE's cash market allows. [In tests](docs/experiments.md) such short sales lost a little after costs, so treat it as a warning first. |
+| **Watch** (blue) | Not good enough yet. |
+| **Avoid** (yellow) | It keeps changing direction and ends where it began, or it is a weak company that hardly trades. This describes the past two months. In tests such shares were no harder to predict afterwards than others. |
 
 A "90% buy" vote means the strategies agree. It does **not** mean a 90% chance of profit.
 
+The "hits target first" chances were checked on 329,240 plans from 2018 to 2026. Up to six weeks they were right within 3 points on average. For 3 months to a year the target was hit 4 to 6 points more often than promised, in years when the market rose strongly. [Test 4 in the diary](docs/experiments.md) has the details.
+
+## Screens worth knowing
+
+- **Top performers** lists the biggest risers and fallers of today and of the trading day before. The refresh time is set on that page, from 1 second to 1 hour, 5 minutes by default. It shows what has moved already, not what will.
+- **Charts** open for every instrument, from one day to ten years. Your entry, target, stop loss and waiting orders are drawn on them, and the last candle moves with live prices.
+- **Portfolio** shows the holding period behind each position, the one the engine advised, and the days gone and left. **Reanalyze** checks today whether waiting still pays, and can set a new period with its own stop and target.
+
 ## What the backtests showed
 
-Four years to 23 December 2026, after charges, slippage and dividends, with the default settings and the swing plan of 1 to 6 weeks, which was the default until 25 December 2026. Average companies now get the 2 to 6 month plan; [test 3 in the diary](docs/experiments.md) compares the two:
+Four years to 23 December 2026, after charges, slippage and dividends, with the default settings and the swing plan of 1 to 6 weeks, which was the default until 25 December 2026. Holding for months has replaced it; see the second table:
 
 | Section | Engine per year | Same group, held equally | Plain 12-month momentum | NIFTY 50 fund | Engine's worst fall | Chance it is skill |
 |---|---|---|---|---|---|---|
@@ -73,9 +89,33 @@ Four years to 23 December 2026, after charges, slippage and dividends, with the 
 
 **There is no good evidence yet that the engine beats simply holding.** It trailed in large and mid caps. In small caps it came out slightly ahead, with a much deeper fall. None of the "chance it is skill" figures is near the 95% that would count as good evidence. Small changes move the results by a few points a year, so read them as rough. Use TEST mode for a good while before risking real money.
 
+**Holding for 6 months.** This is the plan the app now suggests for strong and average companies. Checked on 2018 to 2026:
+
+| Section | Return a year | Worst fall | Same group, held equally | Its worst fall |
+|---|---|---|---|---|
+| Large cap | 10.1% | -16% | 11.1% | -42% |
+| Mid cap | 10.7% | -28% | 11.7% | -48% |
+| Small cap | 12.4% | -22% | 10.0% | -63% |
+
+The falls are much smaller than when holding, but the return is about the same. Read the returns as rough: moving the time limit by a few days changed them by up to 3 points. A different period for each section (9 months for mid caps, 3 for small caps) looked better at first, but the gain was mostly luck or extra risk. [Test 5 in the diary](docs/experiments.md) has the details, and Settings can still change the period.
+
 ### Choosing the years
 
 On the Backtest page, set Period to **Choose years** and pick any start and end year from 2008. Both years are included. Long periods run in stretches of about five years so they fit in memory, take several minutes, and download older prices the first time. A backtest runs only when you press **Run test**; Analyse never starts one.
+
+### The live bot, signals only
+
+The Live bot page watches up to 40 shares and ETFs that you choose. While the market is open, it checks prices every 2 seconds and runs all 20 strategies once a minute, with the price so far as today's price.
+
+- **It only shows signals.** It never buys or sells anything, neither with real money nor in TEST. Acting on a signal is up to you.
+- **A signal changes only when a 15-minute candle closes.** Between two closes, the page shows which way the votes are leaning. Click a share to see how each strategy votes.
+- **Every Buy is followed to its end.** It comes with a stop and a target, and the share then stays on Buy or Hold. It turns to Sell at once when the price reaches either of them, or at a candle close when buy votes are below 35% or the planned time is over. The page then says how that Buy ended. There is no new Buy in that share on the same day.
+- **Shares in your own portfolio** say Hold or Sell.
+- **Every change is written down** with its time, price and reason.
+- **The AI you chose in Settings comments** on a new Buy or Sell, at most 10 times a day. It cannot change anything. A cloud AI costs a little for each answer. Settings can switch this off.
+- It needs live prices (Upstox or Kite Connect) and an open app. If a stop or target was reached while the app was closed, the bot says so when it next starts.
+
+The signals have not been shown to earn anything. In a replay of 2025 and 2026 on 60 mid caps, the average Buy ended 0.2% lower, before costs, and 29 in 100 ended higher. [Test 7 in the diary](docs/experiments.md) has the details.
 
 ### Momentum, in TEST only
 
@@ -105,7 +145,7 @@ D:/ai-env/Scripts/python.exe tools/build_history.py
 
 - Keys are kept in the system's password store (Windows Credential Manager or the Linux keyring), never in files or logs. On a Linux system without a keyring, they are forgotten when Skymoney closes.
 - No local web server. During Zerodha sign-in only, a listener on this computer accepts one reply and closes.
-- Skymoney's own requests go only to a fixed list of market and broker addresses, over HTTPS. Yahoo prices and accounts come through the `yfinance` library, and Ollama is reached on this computer only.
+- Skymoney's own requests go only to a fixed list of market, news, broker and AI addresses, over HTTPS. An AI address is used only after you save a key for it. Yahoo prices and accounts come through the `yfinance` library, and Ollama is reached on this computer only.
 - Order confirmations work once and expire after 60 seconds.
 - The Linux file installs only packages that match stored checksums.
 

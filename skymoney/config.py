@@ -21,12 +21,27 @@ SPEC: dict[str, tuple] = {
     "slippage_bps": (10.0, 0.0, 200.0),
     "futures": (5_000, 500, 10_000),  # simulated price paths behind each live plan
     "min_buy_pct": (65, 50, 95),
+    # The usual hold for strong and average companies, by section (diary, test 5). "best" picks for each share
+    "hold_large": ("6M", ("best", "3M", "6M", "9M", "1Y")),
+    "hold_mid": ("6M", ("best", "3M", "6M", "9M", "1Y")),
+    "hold_small": ("6M", ("best", "3M", "6M", "9M", "1Y")),
     "ai_enabled": (True,),
-    "ai_model": ("qwen3.5:4b", None),
+    "ai_provider": ("ollama", ("ollama", "claude", "gpt", "gemini", "grok", "deepseek", "openrouter")),
+    "ai_model": ("qwen3.5:4b", None),  # the one Ollama runs
+    "ai_model_claude": ("claude-opus-5-6", None),
+    "ai_model_gpt": ("", None),  # chosen from the maker's own list once a key is saved
+    "ai_model_gemini": ("", None),
+    "ai_model_grok": ("", None),
+    "ai_model_deepseek": ("deepseek-flash", None),
+    "ai_model_openrouter": ("openrouter/auto", None),
     "ai_auto_top": (5, 0, 20),
     "power_max_order": (25_000.0, 100.0, 10_000_000.0),
     "power_max_daily_orders": (10, 1, 200),
     "power_max_daily_loss": (5_000.0, 100.0, 10_000_000.0),
+    "movers_every": (300, 1, 3600),  # seconds between refreshes of Top Performers
+    "movers_show": (10, 10, 20),
+    "bot_on": (False,),  # the live bot, which only shows signals
+    "bot_ai": (True,),  # ask the AI about a new BUY or SELL
     "kite_callback_port": (5010, 1024, 65535),
 }
 

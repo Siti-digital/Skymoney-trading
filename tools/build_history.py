@@ -120,6 +120,11 @@ def day_rows(day: date, names: Names, gone: set[str]) -> dict[str, list[float]] 
         rows = list(csv.reader(raw.decode("utf-8", "replace").splitlines(), skipinitialspace=True))
     if not rows or not rows[0] or rows[0][0].strip() != "SYMBOL":
         raise SystemExit(f"NSE's file for {day} is not a price list")
+    try:
+        if datetime.strptime(rows[1][2].strip(), "%d-%b-%Y").date() != day:
+            return None  # a holiday: NSE published the day before under this name
+    except (ValueError, IndexError):
+        pass  # the odd Excel file writes dates differently
     out = {}
     for r in rows:
         if len(r) > 10 and r[1].strip() in ("EQ", "BE", "BZ"):

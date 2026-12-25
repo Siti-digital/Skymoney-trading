@@ -157,11 +157,16 @@ def panel(frames: dict[str, pd.DataFrame], index: pd.Series) -> Panel:
 
 
 def _join_events(f: pd.DataFrame) -> pd.DataFrame:
-    """Yahoo leaves demergers in as crashes and dates a few splits wrongly. Trading
-    limits make a real overnight fall of 28% very rare, so scale the prices before
-    one to match. A gap after a long suspension can be real and is left alone."""
-    gap, away = f["open"] / f["close"].shift(), f.index.to_series().diff().dt.days
-    found = (gap < 0.72) & (away <= 7) & (f["close"].shift() >= 2)
+    """Yahoo leaves demergers in as crashes, and dates a few splits wrongly or for
+    some days only. Trading limits make a real overnight move of that size very rare,
+    so scale the prices before one to match. Both ways: joining only the falls would
+    turn a single bad day into a profit. A gap after a long suspension can be real and
+    is left alone, and so is a small step in a share worth a rupee or two."""
+    last = f["close"].shift()
+    gap, away = f["open"] / last, f.index.to_series().diff().dt.days
+    fell, rose = (gap < 0.72) & (last >= 2), (gap > 1.39) & ((last >= 2) | (gap > 4))
+    wrong = (gap < 0.25) & (f["open"] > 0)  # a tenth of the price, even below two rupees, is a unit split
+    found = (fell | rose | wrong) & (away <= 7)
     if not found.any():
         return f
     # Everything before each event shrinks by it, and by every later one.

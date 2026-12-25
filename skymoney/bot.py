@@ -1,0 +1,476 @@
+"""The live bot: watches the shares you choose all day and says Buy, Hold, Sell or Watch.
+
+Prices refresh every two seconds. Once a minute all 20 strategies run again, with
+today's unfinished price as the newest day. The signal you see changes only when a
+15-minute candle closes, because votes read every minute flicker around the bar.
+
+A Buy comes with a stop, a target and a time limit, and the bot follows it to its end:
+Buy or Hold until the price reaches the stop or the target, the time is over, or buy
+votes fall below 35% (diary, test 7). Then it says Sell for the rest of that day.
+
+It only talks. It makes no trades, not even virtual ones, and nothing here can reach
+a broker. It must stay that way.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from datetime import date, datetime, timedelta
+
+import pandas as pd
+
+from . import brain, clock, config, db, holding, scanner
+from .analysis import ensemble, fundamentals
+from .data import feeds, funds, indices, news, prices, universe
+from .data.prices import FIELDS, INDEX, Panel
+
+log = logging.getLogger("skymoney")
+MOST = 40  # shares watched at once
+CANDLE = 15  # minutes
+LEAVE = 35  # buy votes, in %, below which a Buy is over, as in the backtest
+ASKS = 10  # AI questions a day
+WATCHED = 10.0  # the page counts as open for this long after it last asked
+# Usual share of a day's trading done by the end of each 15-minute candle.
+# Measured on 60 mid caps through 2025.
+DONE = (0.098, 0.159, 0.208, 0.251, 0.290, 0.327, 0.359, 0.392, 0.423, 0.454, 0.484, 0.514, 0.544, 0.573, 0.600, 0.627, 0.654, 0.681, 0.709, 0.738, 0.770, 0.803, 0.842, 0.911, 1.0)
+
+_lock = threading.RLock()
+_groups: dict[str, scanner.Scan] = {}  # one for each section, holding finished days only
+_rows: dict[str, dict] = {}  # what the last look said about each share
+_yours: set[str] = set()  # shares in your own portfolio at the last candle: these say HOLD or SELL
+_ready: tuple = ()  # (day, shares) the groups were built for
+_seen: tuple = ()  # (day, candles closed) at the last look
+_asked = 0.0
+_ask: list[tuple[int, dict, scanner.Scan]] = []
+board: dict = {"at": 0.0, "looked": 0.0, "stage": "", "error": "", "open": False}
+
+
+# ---------- today's unfinished day ----------
+
+def closed(at: datetime) -> int:
+    """How many of today's 25 candles have closed."""
+    return max(0, min(25, (at.hour * 60 + at.minute - 555) // CANDLE))
+
+
+def done(at: datetime) -> float:
+    """The usual share of a day's trading that is over by now."""
+    past = max(0.0, min(25.0, (at.hour * 60 + at.minute + at.second / 60 - 555) / CANDLE))
+    k = min(24, int(past))
+    before = DONE[k - 1] if k else 0.0
+    return max(0.03, before + (DONE[k] - before) * (past - k))
+
+
+def fresh(q, at: datetime) -> bool:
+    return bool(q) and datetime.fromtimestamp(q.ts, clock.IST).date() == at.date()
+
+
+def split_today(q, before: float) -> bool:
+    """A split or bonus takes effect today: the exchange has restated yesterday's close,
+    and our history will follow tomorrow."""
+    return bool(q and q.prev_close) and not 0.85 < q.prev_close / before < 1.18
+
+
+def unfinished(p: Panel, quotes: dict, at: datetime) -> Panel:
+    """The same table with today so far as its newest day. Volume is scaled up to a
+    full day, or every morning would look like nobody wants to trade. On a holiday
+    NIFTY does not trade, and there is no day to add."""
+    day, nifty = pd.Timestamp(at.date()), quotes.get(INDEX)
+    if p.close.index[-1] >= day or not fresh(nifty, at):
+        return p
+    part, last, new = done(at), p.close.iloc[-1], {k: {} for k in FIELDS}
+    for s in p.symbols:
+        q, before = quotes.get(s), float(last[s])
+        if fresh(q, at) and before > 0 and 0.6 < q.price / before < 1.6 and not split_today(q, before):
+            bar = (q.open or q.price, max(q.high, q.price), min(q.low or q.price, q.price), q.price, q.volume / part)
+        else:
+            bar = (before,) * 4 + (0.0,)
+        for k, v in zip(FIELDS, bar):
+            new[k][s] = v
+    parts = {k: pd.concat([getattr(p, k), pd.DataFrame(new[k], index=[day])[p.symbols]]) for k in FIELDS}
+    return Panel(**parts, index=pd.concat([p.index, pd.Series([nifty.price], index=[day])]),
+                 dividend=None if p.dividend is None else pd.concat([p.dividend, pd.DataFrame(0.0, index=[day], columns=p.symbols)]))
+
+
+# ---------- the list ----------
+
+def watching() -> list[dict]:
+    return db.rows("SELECT * FROM bot_watch ORDER BY added, symbol")
+
+
+def add(symbols: list[str]) -> int:
+    """Returns how many were new. Raises when the list is full."""
+    have = {r["symbol"] for r in watching()}
+    new = [s for s in dict.fromkeys(symbols) if s not in have]
+    for s in new:
+        if not scanner._home(s):
+            raise ValueError(f"The bot covers large, mid and small caps and ETFs. {s} is in none of them")
+    if len(have) + len(new) > MOST:
+        raise ValueError(f"The bot can watch {MOST} shares at once. Remove some first")
+    with db.tx() as c:
+        c.executemany("INSERT INTO bot_watch(symbol, added) VALUES(?,?)", [(s, time.time()) for s in new])
+    return len(new)
+
+
+def remove(symbol: str) -> None:
+    with _lock:
+        with db.tx() as c:
+            c.execute("DELETE FROM bot_watch WHERE symbol=?", (symbol,))
+        _rows.pop(symbol, None)
+
+
+# ---------- following one Buy to its end ----------
+
+def levels(close: pd.Series, call: dict) -> dict:
+    """The price, stop and target of a Buy in today's money. A split or bonus since then
+    rescales the whole price history, and these with it."""
+    then = close[close.index <= pd.Timestamp(call["day"])].dropna()
+    factor = call["base"] / float(then.iloc[-1]) if len(then) else 1.0
+    factor = factor if abs(factor - 1) > 0.03 else 1.0
+    return {k: call[k] / factor for k in ("price", "stop", "target")}
+
+
+def reached(p: Panel, symbol: str, call: dict, at: dict) -> tuple[str, float]:
+    """(what ended the Buy, at which price), also on a day the app was closed.
+    A day that touched both levels counts as the stop."""
+    born = pd.Timestamp(datetime.fromtimestamp(call["at"], clock.IST).date())
+    for day in p.close.index[p.close.index >= born]:
+        first, high, low, close = (float(getattr(p, k).at[day, symbol]) for k in ("open", "high", "low", "close"))
+        if day == born:  # the hours before the Buy do not count
+            first = high = low = close
+        if low <= at["stop"]:
+            return "stop", min(at["stop"], first)
+        if high >= at["target"]:
+            return "target", max(at["target"], first)
+    return ("time", float(p.close[symbol].iloc[-1])) if holding.sessions_since(call["at"]) >= call["days"] else ("", 0.0)
+
+
+def ending(way: str, call: dict, at: dict, price: float, buy: int) -> str:
+    why = {"stop": f"The price reached the stop of ₹{at['stop']:,.2f}", "target": f"The price reached the target of ₹{at['target']:,.2f}",
+           "time": f"The planned {call['days']} trading days are over", "votes": f"Buy votes fell to {buy}%, below the {LEAVE}% needed to keep it"}[way]
+    gain = 100 * (price / at["price"] - 1)
+    return f"{why}. The Buy of {_date(call['at'])} at ₹{at['price']:,.2f} ended {abs(gain):.1f}% {'higher' if gain >= 0 else 'lower'}, before costs"
+
+
+def _date(ts: float) -> str:
+    d = datetime.fromtimestamp(ts, clock.IST)
+    return f"{d.day} {d:%b}"
+
+
+# ---------- the slow part: once a minute ----------
+
+def prepare(day: date, say=lambda text: None) -> None:
+    """Load finished days, accounts and news for every share watched, with the
+    neighbours each is judged against."""
+    global _ready
+    names = tuple(sorted(r["symbol"] for r in watching()))
+    homes: dict[str, list[str]] = {}
+    for s in names:
+        home = scanner._home(s)
+        if home:
+            homes.setdefault(home, []).append(s)
+    made = {}
+    for seg, mine in homes.items():
+        say(f"Loading {universe.SEGMENTS[seg]} prices")
+        old = _groups.get(seg)
+        around = {i["symbol"]: i for s in mine for i in universe.around(seg, s)}
+        if old and _ready and _ready[0] == day and set(old.items) == set(around) and set(old.mine) == set(mine):
+            made[seg] = old
+            continue
+        g = scanner.Scan()
+        g.segment, g.items, g.mine = seg, around, mine
+        g.panel = prices.load_panel(list(around))
+        g.mine = [s for s in mine if s in g.panel.close.columns and pd.notna(g.panel.close[s].iloc[-1])]
+        say("Reading accounts and news")
+        g.health = fundamentals.assess_many([around[s] for s in g.mine]) if seg != "etf" else {}
+        g.news = news.for_many([around[s] for s in g.mine]) if seg != "etf" else {}
+        made[seg] = g
+    with _lock:
+        _groups.clear()
+        _groups.update(made)
+        _ready = (day, names)
+
+
+def word(row: dict, saved: dict, at: dict | None, own: bool, today: date) -> tuple[str, str]:
+    """What one look says about one share, and why. `saved` is its line in the list, `at` the
+    levels of the Buy it follows, and `own` whether the share is in your portfolio."""
+    votes = f"buy votes are {row['buy']}%"
+    if at:
+        if saved["signal"] == "BUY" and row["buy"] >= config.get("min_buy_pct") and not own:
+            return "BUY", saved["why"]
+        return "HOLD", f"It gave a Buy on {_date(json.loads(saved['call'])['at'])} at ₹{at['price']:,.2f}. Now {votes}. It turns to Sell below {LEAVE}%, at its stop or at its target"
+    if saved["ended"] and datetime.fromtimestamp(saved["ended"], clock.IST).date() == today:
+        return "SELL", saved["why"]  # no new Buy on the same day
+    if own:
+        if row["buy"] < LEAVE:
+            return "SELL", f"Buy votes fell to {row['buy']}%, below the {LEAVE}% needed to keep it"
+        return "HOLD", f"You own it, and {votes}. This turns to Sell below {LEAVE}%"
+    return row["action"], row["action_why"]
+
+
+def look(quotes: dict, at: datetime, candle: bool, tell=lambda text, tone="good": None) -> None:
+    """Run every strategy once. At a candle close the signals may change."""
+    stamp = at.timestamp()
+    for seg, g in list(_groups.items()):
+        s = scanner.Scan()
+        s.segment, s.items, s.health, s.news, s.panel = seg, g.items, g.health, g.news, unfinished(g.panel, quotes, at)
+        scanner._signals(s, "etf" if seg == "etf" else "equity")
+        navs = funds.nav_by_isin() if candle and seg == "etf" else {}
+        for symbol in g.mine:
+            old, last = _rows.get(symbol, {}), float(g.panel.close[symbol].iloc[-1])
+            if split_today(quotes.get(symbol), last):  # its word stands until the history has caught up
+                with _lock:
+                    _rows[symbol] = old | {"symbol": symbol, "name": g.items[symbol]["name"], "price": quotes[symbol].price, "levels": None, "leaning": ""}
+                continue
+            votes = ensemble.votes(s.signals, symbol)
+            sides = {"for": sum(1 for v in votes if (v["score"] or 0) > 0.1), "against": sum(1 for v in votes if (v["score"] or 0) < -0.1)}
+            if candle or not old.get("row"):
+                row = scanner._row(s, g.items[symbol], quotes, navs, None)
+            else:  # between candles only the votes move
+                bull, bear = (float(x[symbol].iloc[-1]) for x in (s.signals.bull, s.signals.bear))
+                votes_now = ensemble.split_votes(bull, bear)[0] + old["row"]["news"]["shift"]
+                row = old["row"] | {"buy": max(1, min(99, votes_now))}
+            with _lock:  # the price thread may end a Buy at any moment
+                old, saved = _rows.get(symbol, {}), db.one("SELECT * FROM bot_watch WHERE symbol=?", (symbol,))
+                if not saved:
+                    continue  # taken off the list a moment ago
+                live = quotes and old.get("price")
+                _rows[symbol] = old | {"symbol": symbol, "name": row["name"], "segment": seg, "price": live or row["price"], "day": old.get("day", row["day"]) if quotes else row["day"], "row": row, "scan": s, "votes": votes, **sides,
+                                       "buy": row["buy"], "leaning": ""}
+                call = json.loads(saved["call"]) if saved["call"] else None
+                lines = levels(g.panel.close[symbol], call) if call else None
+                _rows[symbol]["levels"] = lines
+                if not candle:
+                    _rows[symbol]["leaning"] = _lean(row, saved, bool(call), symbol in _yours)
+                    continue
+                if call:
+                    way, price = reached(s.panel, symbol, call, lines)
+                    if not way and row["buy"] < LEAVE:
+                        way, price = "votes", row["price"]
+                    if way:
+                        _change(saved, "SELL", ending(way, call, lines, price, row["buy"]), price, stamp, tell, over=True)
+                        continue
+                now, why = word(row, saved, lines, symbol in _yours, at.date())
+                fresh_call = None
+                if now == "BUY" and not call:
+                    p = row["usual"] and row["exact"] or row["plan"]
+                    fresh_call = {"at": stamp, "price": row["price"], "stop": p["stop"], "target": p["target"], "days": p["max_days"], "base": last, "day": g.panel.close.index[-1].date().isoformat()}
+                    _rows[symbol]["levels"] = {k: fresh_call[k] for k in ("price", "stop", "target")}
+                _change(saved, now, why, row["price"], stamp, tell, call=fresh_call)
+    board.update(looked=stamp)
+
+
+def _lean(row: dict, saved: dict, called: bool, own: bool) -> str:
+    """Between candles: the word the votes point to right now, or nothing if it is the same."""
+    signal, need = saved["signal"], config.get("min_buy_pct")
+    p = row["usual"] and row["exact"] or row["plan"]
+    now = signal
+    if called or own and signal == "HOLD":
+        now = "SELL" if row["buy"] < LEAVE else "HOLD" if row["buy"] < need else signal
+    elif signal == "WATCH" and row["buy"] >= need and p and p["ev_pct"] > 0 and not row["trend"].get("erratic"):
+        now = "BUY"
+    return now if now != signal else ""
+
+
+def _change(saved: dict, now: str, why: str, price: float, at: float, tell, call: dict | None = None, over: bool = False) -> None:
+    """Save the word for one share. If it is a new one, write it down and tell the user."""
+    symbol, was, known = saved["symbol"], saved["signal"], _rows[saved["symbol"]]
+    with db.tx() as c:
+        c.execute("UPDATE bot_watch SET signal=?, why=?, since=? WHERE symbol=?", (now, why, at if now != was else saved["since"], symbol))
+        if call or over:
+            c.execute("UPDATE bot_watch SET call=?, ended=? WHERE symbol=?", (json.dumps(call) if call else None, at if over else 0, symbol))
+        if not was or now == was:
+            return
+        n = c.execute("INSERT INTO bot_log(at,symbol,was,now,price,buy,why) VALUES(?,?,?,?,?,?,?)", (at, symbol, was, now, price, known["row"]["buy"], why)).lastrowid
+    if over:
+        known["levels"] = None
+    if now not in ("BUY", "SELL"):
+        return
+    tell(f"Live bot: {symbol} changed from {was.title()} to {now.title()} at ₹{price:,.2f}", "good" if now == "BUY" else "bad")
+    if config.get("bot_ai") and config.get("ai_enabled"):
+        # To the AI a SELL means a same-day short sale. The end of a Buy is not one, and
+        # neither is a SELL on a share you own, so it is not told the word for those.
+        _ask.append((n, known["row"] | {"action": now, "action_why": why, "owned": over or symbol in _yours}, known["scan"]))
+
+
+def ask_next() -> bool:
+    """Ask the AI about one change of signal. It comments, and never changes anything."""
+    if not _ask:
+        return False
+    n, row, s = _ask.pop(0)
+    start = clock.now().replace(hour=0, minute=0, second=0).timestamp()
+    if db.one("SELECT COUNT(*) AS n FROM bot_log WHERE at>=? AND ai IS NOT NULL", (start,))["n"] >= ASKS:
+        return False
+    try:
+        text = scanner.opinion(row, s)["summary"]
+    except brain.BrainError as exc:
+        text = f"No answer: {exc}"
+    with db.tx() as c:
+        c.execute("UPDATE bot_log SET ai=? WHERE id=?", (text, n))
+    return True
+
+
+# ---------- the fast part: every two seconds ----------
+
+def pulse(quotes: dict, at: datetime, tell=lambda text, tone="good": None) -> None:
+    """New prices: show them, and end every Buy whose stop or target is reached."""
+    for symbol in list(_rows):
+        q = quotes.get(symbol)
+        if not q:
+            continue
+        with _lock:
+            r = _rows.get(symbol)
+            if r is None:
+                continue
+            r.update(price=q.price, day=100 * (q.price / q.prev_close - 1) if q.prev_close else 0.0, ts=q.ts,
+                     locked="up" if q.upper and q.price >= q.upper else "down" if q.lower and q.price <= q.lower else "")
+            lines = r.get("levels")
+            if not lines or not fresh(q, at) or lines["stop"] < q.price < lines["target"]:
+                continue
+            saved = db.one("SELECT * FROM bot_watch WHERE symbol=?", (symbol,))
+            call = json.loads(saved["call"]) if saved and saved["call"] else None
+            if call and q.ts > call["at"]:
+                _change(saved, "SELL", ending("stop" if q.price <= lines["stop"] else "target", call, lines, q.price, r["buy"]), q.price, q.ts, tell, over=True)
+    board.update(at=time.time())
+
+
+# ---------- running ----------
+
+def pause() -> float:
+    """Seconds between prices. Slower when nobody is looking or Upstox's limit is near."""
+    feed, every = feeds.active(), 2.0 if time.time() - _asked < WATCHED else 5.0
+    if feed.name == "upstox":
+        room = feed.room()
+        every = max(every, 15.0 if room < 250 else 5.0 if room < 700 else 0.0)
+    return every
+
+
+def problem() -> str:
+    feed = feeds.active()
+    return feed.ready() or ("" if feed.realtime else "The live bot needs live prices. Connect Upstox in Settings, it is free")
+
+
+def _items() -> list[dict]:
+    known = {s: i for g in _groups.values() for s, i in g.items.items() if s in g.mine}
+    return [indices.NIFTY, *known.values()]
+
+
+def _open(quotes: dict, at: datetime) -> bool:
+    """In session, and NIFTY has traded today: exchange holidays look like a silent NIFTY."""
+    return clock.is_session_time(at) and fresh(quotes.get(INDEX), at)
+
+
+def follow(stop: threading.Event, tell) -> None:
+    """Thread 1: prices."""
+    last = 0.0
+    while not stop.wait(0.25):
+        try:
+            if not config.get("bot_on") or not _groups or problem() or not clock.is_session_time() or time.time() - last < pause():
+                continue
+            last, at = time.time(), clock.now()
+            quotes = feeds.quotes(_items(), 1.0)
+            board.update(open=_open(quotes, at), error=feeds.last_error)
+            if board["open"]:
+                pulse(quotes, at, tell)
+            else:
+                last += 20  # a holiday, or the first seconds of the day
+        except Exception as exc:
+            log.warning("Live bot, prices: %s", type(exc).__name__)
+            board.update(error="Prices did not arrive. Trying again")
+
+
+def due(seen: tuple, now: tuple) -> bool:
+    """May signals change at this look? `now` is (day, candles closed), with -1 while the
+    market is not running. The first look always counts, to catch up."""
+    return not seen or (now != seen and now[1] >= 1)
+
+
+def think(stop: threading.Event, tell, owned) -> None:
+    """Thread 2: the strategies, once a minute and at every candle close."""
+    global _seen, _yours
+    minute, wait = None, 0.0
+    while not stop.wait(0.5):
+        try:
+            if not config.get("bot_on") or time.time() < wait:
+                continue
+            board.update(error=problem())
+            names = tuple(sorted(r["symbol"] for r in watching()))
+            if board["error"] or not names:
+                board.update(stage="")
+                wait = time.time() + 2
+                continue
+            at = clock.now()
+            day = clock.last_close_time().date()
+            if _ready != (day, names):
+                prepare(day, lambda text: board.update(stage=text))
+                board.update(stage="Running the strategies")
+                minute, _seen = None, ()
+            this = (at.date(), at.hour, at.minute)
+            if this == minute or (minute and at.second < 2):
+                continue
+            session = clock.is_session_time(at) or (at.weekday() < 5 and 0 <= (at.hour * 60 + at.minute) - 930 < 3)
+            if not session and _seen:  # nothing moves until the next day
+                board.update(open=False)
+                wait = time.time() + 5
+                continue
+            every = {i["symbol"]: i for g in _groups.values() for i in g.items.values()}
+            quotes = feeds.quotes([indices.NIFTY, *every.values()], 20) if session else {}
+            running = session and fresh(quotes.get(INDEX), at)
+            if not running and _seen:  # an exchange holiday, or no trade yet
+                board.update(open=False)
+                minute = this
+                continue
+            now = (at.date(), closed(at) if running else -1)
+            candle = due(_seen, now)
+            if candle:
+                try:
+                    _yours = set(owned())
+                except Exception as exc:  # Zerodha may be signed out: keep what we knew
+                    log.warning("Live bot, holdings: %s", type(exc).__name__)
+            look(quotes if running else {}, at, candle, tell)
+            _seen, minute = now, this
+            board.update(stage="", open=running and now[1] < 25)
+        except Exception as exc:
+            log.warning("Live bot, strategies: %s", type(exc).__name__, exc_info=True)
+            board.update(stage="", error="The strategies could not run. Trying again in a minute")
+            wait = time.time() + 60
+
+
+def talk(stop: threading.Event) -> None:
+    """Thread 3: the AI, which may take a minute to answer."""
+    while not stop.wait(1.0):
+        try:
+            if config.get("bot_on"):
+                ask_next()
+        except Exception as exc:
+            log.warning("Live bot, AI: %s", type(exc).__name__)
+
+
+def start(stop: threading.Event, tell, owned) -> None:
+    for work, args in ((follow, (stop, tell)), (think, (stop, tell, owned)), (talk, (stop,))):
+        threading.Thread(target=work, args=args, daemon=True).start()
+
+
+def next_candle(at: datetime) -> str:
+    k = closed(at) + 1
+    return (datetime(at.year, at.month, at.day, 9, 15) + timedelta(minutes=CANDLE * k)).strftime("%H:%M") if clock.is_session_time(at) else ""
+
+
+def view() -> dict:
+    """Everything the page shows."""
+    global _asked
+    _asked, at, out = time.time(), clock.now(), []
+    for w in watching():
+        r = _rows.get(w["symbol"], {})
+        out.append({"symbol": w["symbol"], **{k: w[k] for k in ("signal", "since", "why")}, **{k: r.get(k) for k in ("name", "price", "day", "ts", "locked", "buy", "for", "against", "leaning", "levels")}})
+    midnight = at.replace(hour=0, minute=0, second=0).timestamp()
+    return {"on": config.get("bot_on"), "ai": config.get("bot_ai"), "open": board["open"] and clock.is_session_time(at), "stage": board["stage"], "error": problem() or board["error"], "at": board["at"], "looked": board["looked"],
+            "every": pause(), "next": next_candle(at), "most": MOST, "asks": ASKS, "rows": out,
+            "changes": db.one("SELECT COUNT(*) AS n FROM bot_log WHERE at>=?", (midnight,))["n"], "log": db.rows("SELECT * FROM bot_log ORDER BY id DESC LIMIT 60")}
+
+
+def strategies(symbol: str) -> list[dict]:
+    """How each of the 20 strategies votes on one share right now."""
+    return (_rows.get(symbol) or {}).get("votes") or []

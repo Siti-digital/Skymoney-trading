@@ -11,6 +11,7 @@ import json
 import logging
 import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
@@ -30,9 +31,18 @@ class Quote:
     asks: list = field(default_factory=list)
     upper: float = 0.0  # circuit limits
     lower: float = 0.0
+    open: float = 0.0  # today's first, highest and lowest price
+    high: float = 0.0
+    low: float = 0.0
 
     def dict(self) -> dict:
         return asdict(self) | {"age": max(0.0, time.time() - self.ts)}
+
+
+def _day(q: dict) -> tuple[float, float, float]:
+    """Today's open, high and low."""
+    found = q.get("ohlc") or {}
+    return tuple(float(found.get(k) or 0) for k in ("open", "high", "low"))
 
 
 def _stamp(value) -> float:
@@ -85,7 +95,8 @@ class PublicFeed:
             before = f[days < days[-1]]
             last = float(today["Close"].iloc[-1])
             out[item["symbol"]] = Quote(last, float(before["Close"].iloc[-1]) if len(before) else last,
-                                        today.index[-1].timestamp(), float(today["Volume"].sum()))
+                                        today.index[-1].timestamp(), float(today["Volume"].sum()),
+                                        open=float(today["Open"].iloc[0]), high=float(today["High"].max()), low=float(today["Low"].min()))
         return out
 
 
@@ -93,6 +104,12 @@ class UpstoxFeed:
     name, short = "upstox", "Upstox"
     label = "Upstox live"
     realtime = True
+    _calls: deque = deque(maxlen=2000)  # when each recent request was made
+
+    def room(self) -> int:
+        """Requests left out of the 2,000 Upstox allows in any 30 minutes."""
+        since = time.time() - 1800
+        return 2000 - sum(1 for t in list(self._calls) if t > since)
 
     def ready(self) -> str:
         token = vault.get("upstox_token")
@@ -107,6 +124,7 @@ class UpstoxFeed:
         token = vault.get("upstox_token")
         if not token:
             raise NetError("Upstox is not connected")
+        self._calls.append(time.time())
         try:
             raw = get(f"https://api.upstox.com{path}", params=params,
                       headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
@@ -137,7 +155,7 @@ class UpstoxFeed:
                 prev = float(q.get("prev_close_price") or 0) or price - float(q.get("net_change") or 0)
                 out[symbol] = Quote(price, prev, _stamp(q.get("last_trade_time")) or _stamp(q.get("timestamp")),
                                     float(q.get("volume") or 0), _levels(depth.get("buy")), _levels(depth.get("sell")),
-                                    float(q.get("upper_circuit_limit") or 0), float(q.get("lower_circuit_limit") or 0))
+                                    float(q.get("upper_circuit_limit") or 0), float(q.get("lower_circuit_limit") or 0), *_day(q))
         return out
 
 
@@ -169,7 +187,7 @@ class KiteFeed:
                 out[keys[key]] = Quote(price, float((q.get("ohlc") or {}).get("close") or price),
                                        _stamp(q.get("last_trade_time")) or _stamp(q.get("timestamp")), float(q.get("volume") or 0),
                                        _levels(depth.get("buy")), _levels(depth.get("sell")),
-                                       float(q.get("upper_circuit_limit") or 0), float(q.get("lower_circuit_limit") or 0))
+                                       float(q.get("upper_circuit_limit") or 0), float(q.get("lower_circuit_limit") or 0), *_day(q))
         return out
 
 
