@@ -89,3 +89,8 @@ def test_owned_position_advice(panel):
 def test_tick_rounding():
     assert plan.tick(100.026, size=0.05) == 100.0 and plan.tick(100.026, down=False, size=0.05) == 100.05
     assert plan.tick(0.3, size=0.1) == 0.3
+
+
+def test_only_weak_or_unknown_companies_get_short_trades():
+    style = {v: plan.choose_style(v, 2.0, 5e8, "EQ")[0] for v in ("Strong", "Average", "Weak", "Unknown")}
+    assert style == {"Strong": "positional", "Average": "positional", "Weak": "short", "Unknown": "short"}

@@ -91,3 +91,70 @@ January 2008 to December 2022, after charges, slippage and dividends. Each cell 
 - About 60 Yahoo histories disagreed with NSE's daily files and were replaced by NSE's. Splits and demergers were inferred from opening gaps, so a few real overnight crashes may have been smoothed over.
 
 **Lesson.** Momentum earns its place in small caps, probably in mid caps, and not in large caps. A simple market switch reduces the falls but misses the rebounds.
+
+## 3. Trade less often (25 December 2026)
+
+**Idea.** The engine holds a share for about 15 days, and costs take roughly 5% to 6% a year. Trading less should keep more of that money, if the signals still say anything useful over longer times.
+
+**Rules, fixed before testing.** There are three tries, and no settings will be tuned.
+
+- **A, positional.** Today's engine and 65% bar, but with the live plan for 2 to 6 months: wider stops, further targets, up to 120 days.
+- **B, patient.** Once a month, rank the group by the average buy share of the last 20 days. Hold the top 20 (at most a fifth of the group) in equal amounts. Keep a share until its average falls below the middle of the group, then replace it. No stops, targets or time limit.
+- **C, pickier.** Today's swing plan, but buy only at a 75% bar instead of 65%.
+
+**Choosing.** On 2008 to 2017 only, the rule with the highest average Sharpe over large 100, mid 150 and small 250 goes forward. If none beats today's engine there, the test ends.
+
+**Pass marks for that one rule, fixed before testing, on 2018 to 2026.**
+
+1. Sharpe beats today's engine in at least two of three groups, and on average.
+2. Costs a year are at most half of today's engine's, on average.
+3. With double slippage, the average yearly return still beats both the same group held and the NIFTY 50 fund.
+4. The worst fall is not deeper than the held group's, on average.
+
+All four are needed. The results of today's engine, holding and momentum in these years were already known when this was written. The results of A, B and C were not.
+
+**Result: rejected under the pass marks. A went forward and passed three marks of four. The app was not changed.** A is clearly better than today's engine, but it did not beat simply holding.
+
+Each cell is return a year / Sharpe / worst fall, after charges, slippage and dividends.
+
+Choosing, January 2008 to December 2017:
+
+| | Large | Mid | Small | Average | Costs a year |
+|---|---|---|---|---|---|
+| Today's engine | 3.0% / -0.11 / -38% | -1.0% / -0.35 / -54% | 14.8% / 0.53 / -46% | 5.6% / 0.02 / -46% | 6.5% |
+| **A, positional** | 8.3% / 0.19 / -21% | 10.2% / 0.37 / -30% | 14.9% / 0.85 / -25% | 11.1% / 0.47 / -25% | 1.4% |
+| B, patient | 5.8% / 0.08 / -64% | 13.9% / 0.43 / -66% | 18.6% / 0.68 / -70% | 12.8% / 0.40 / -66% | 1.0% |
+| C, pickier | 2.4% / -0.20 / -40% | 2.2% / -0.17 / -53% | 16.6% / 0.65 / -37% | 7.1% / 0.09 / -43% | 6.0% |
+| Same group, held | 3.4% / 0.02 / -70% | 5.6% / 0.09 / -70% | 4.2% / 0.01 / -77% | 4.4% / 0.04 / -72% | 0.7% |
+| NIFTY 50 fund | 6.0% / 0.08 / -58% | same | same | 6.0% / 0.08 / -58% | |
+
+The check, January 2018 to December 2026:
+
+| | Large | Mid | Small | Average | Costs a year |
+|---|---|---|---|---|---|
+| Today's engine | 5.3% / -0.01 / -26% | 6.2% / 0.07 / -29% | 6.1% / 0.07 / -55% | 5.9% / 0.04 / -36% | 6.5% |
+| **A, positional** | 10.1% / 0.32 / -16% | 10.7% / 0.38 / -28% | 12.4% / 0.54 / -22% | 11.1% / 0.41 / -22% | 1.6% |
+| Same group, held | 11.2% / 0.34 / -42% | 11.8% / 0.36 / -48% | 10.0% / 0.26 / -63% | 11.0% / 0.32 / -51% | 0.5% |
+| NIFTY 50 fund | 11.7% / 0.39 / -36% | same | same | 11.7% / 0.39 / -36% | |
+| Plain momentum | 8.4% / 0.19 / -39% | 22.3% / 0.75 / -42% | 27.2% / 0.86 / -39% | 19.3% / 0.60 / -40% | 1.5% |
+
+| Mark | A |
+|---|---|
+| 1. Sharpe beats today's engine | Pass: all three groups |
+| 2. Costs at most half | Pass: 1.6% v 6.5% |
+| 3. Return with double slippage beats holding (10.8%) and NIFTY (11.7%) | **Fail: 10.2%** |
+| 4. Worst fall not deeper than holding | Pass: 22% v 51% |
+
+**How far to trust it.**
+
+- The lead over today's engine is unlikely to be luck: resampling puts the Sharpe gain between 0.09 and 0.63 nine times in ten, and it appeared in both periods.
+- The lead over holding is not proven: A's Sharpe was higher in only 66% of resampled histories. In 2023 to 2026 alone, holding made more (15.0% v 11.8%).
+- A had about 68% of the money invested, and idle cash earns nothing in the test. That explains part of both the smaller falls and the missed return.
+- Tax on gains is not included. A sells within a year, so it would pay more tax than holding.
+- Every share gets the 2 to 6 month plan here. The live screen gives that plan only to companies with strong accounts, which cannot be tested without old accounts.
+- Long tests restart every four or five years, which closes all trades.
+- B was not checked on the recent years, so it is still an untested idea there.
+
+**Lesson.** Most of the engine's weakness was cost. Longer holds fix that and keep falls small, but the votes still do not pick shares well enough to beat an index fund on return.
+
+**Afterwards.** The owner chose to make the 2 to 6 month plan the default for average companies anyway, because it clearly beats the swing plan it replaces. That is a choice made after a failed mark, not a pass. ETFs, weak companies and companies without reliable accounts keep their shorter plans, and the Backtest page now starts on the positional plan.

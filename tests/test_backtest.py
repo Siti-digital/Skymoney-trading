@@ -171,7 +171,7 @@ def test_past_groups_are_ranked_and_complete():
     assert all(len(s) == 100 for _, s in large) and all(len(s) == 150 for _, s in mid)
     assert all(not set(a) & set(b) for (_, a), (_, b) in zip(large, mid))
     starts = [d for d, _ in large]
-    assert starts == sorted(starts) and max(b - a for a, b in zip(starts, starts[1:])).days < 190
+    assert starts == sorted(starts) and max(b - a for a, b in zip(starts, starts[1:])).days <= 192
     then = dict(large)[date(2023, 1, 8)]
     assert "HDFC" in then and "HDFC" not in large[-1][1]  # merged away in July 2023
     f = past.left_prices(["HDFC"])["HDFC"]

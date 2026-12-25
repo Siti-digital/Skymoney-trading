@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -351,7 +351,84 @@ def detail(symbol: str) -> dict:
     return out
 
 
-def run_backtest(segment: str, count: int, sector: str, options: dict) -> None:
+def _stretches(first: int, last: int) -> list[tuple[int, int]]:
+    """Years split into runs of about five, so that a long test fits in memory."""
+    out = []
+    while last - first >= 6:
+        out.append((first, first + 4))
+        first += 5
+    return [*out, (first, last)]
+
+
+def _backtest_years(segment: str, count: int, sector: str, options: dict, years: tuple[int, int]) -> None:
+    """The backtest over whole calendar years. Each stretch learns from the year before it."""
+    today, sized = clock.now().date(), segment in universe.SIZE
+    end = min(date(years[1], 12, 31), today)
+    job.say("Choosing the companies")
+    if sized:
+        tags = {i["symbol"]: i["sector"] for s in universe.SIZE for i in universe.members(s)} if sector else {}
+        parts, kind = past.groups(segment, count, tags, sector), "equity"
+    else:
+        items, _ = universe.pick(segment, count, sector)
+        parts, kind = [(date(2007, 1, 1), [i["symbol"] for i in items])], items[0]["kind"] if items else "equity"
+    base = prices.load_since_2007([prices.INDEX, NIFTY_FUND], end)
+    if len(base) < 2:
+        raise RuntimeError("Could not load NIFTY 50 history. Check your internet connection.")
+    index, fund = past.nifty(base[prices.INDEX]["close"]), past.nifty(base[NIFTY_FUND]["adj"])
+    rules = backtest.Rules(capital=config.get("test_capital"), slippage_bps=config.get("slippage_bps"), max_pct=config.get("max_position_pct"), kind=kind, **options)
+    done, covers, wanted = [], [], set()
+    runs = _stretches(*years)
+    for a, b in runs:
+        label = f"{a} to {b}: " if len(runs) > 1 else ""
+        begin, stop = pd.Timestamp(a, 1, 1), min(pd.Timestamp(b, 12, 31), pd.Timestamp(end))
+        lo = max(0, int(index.index.searchsorted(begin)) - backtest.WARMUP)
+        window = index.iloc[lo:int(index.index.searchsorted(stop, side="right"))]
+        if len(window) < backtest.WARMUP + 40:
+            raise RuntimeError("Choose a period with at least two months of trading in it")
+        use = [x for x in past.current(parts, window.index[0].date()) if x[0] <= stop.date()]
+        symbols = list(dict.fromkeys(s for _, found in use for s in found))
+        gone = past.left_prices(symbols) if sized else {}
+        job.say(f"{label}Loading prices for {len(symbols)} companies")
+        live = [s for s in symbols if s not in gone]
+        got = prices.load_since_2007(live, end, job.tick)
+        frames = {s: x for s in live if (x := past.repaired(s, got.get(s)) if sized else got.get(s)) is not None}
+        frames = {s: f[(f.index >= window.index[0]) & (f.index <= stop)] for s, f in ({s: prices._join_events(f) for s, f in frames.items()} | gone).items()}
+        frames = {s: f for s, f in frames.items() if len(f) >= 20}
+        if len(frames) < 8:
+            raise RuntimeError(f"Only {len(frames)} of these had started trading by {b}. Choose a later start year")
+        # Yahoo's NIFTY history misses a few days. Most stocks trading means it was one.
+        busy = pd.concat([pd.Series(1, index=f.index) for f in frames.values()]).groupby(level=0).sum()
+        days = window.index.union(busy.index[busy > 0.6 * busy.rolling(20, min_periods=1).median()])
+        p = prices.panel(frames, window.reindex(days).ffill())
+        if sized:
+            p.member = past.table(use, p.close.index, p.close.columns)
+            covers.append(past.coverage(use, p.close, p.close.index[backtest.WARMUP:]))
+            wanted |= set(symbols)
+        job.say(f"{label}Running 20 strategies")
+        sig = ensemble.build(p)
+        job.say(f"{label}Replaying history, the engine first and then each strategy")
+        done.append(backtest.replay(p, sig, rules, job.tick, fund))
+        del p, sig, frames, got
+    cover = None
+    if covers:
+        total = sum(c["days"] for c in covers)
+        cover = {"names": len(wanted), "missing": sorted({s for c in covers for s in c["missing"]}), "left": sorted({s for c in covers for s in c["left"]}),
+                 "priced_pct": round(sum(c["priced_pct"] * c["days"] for c in covers) / total, 1), "last_list": covers[-1]["last_list"],
+                 "by_value": any(c["by_value"] for c in covers), "late": (end - parts[-1][0]).days > 200}
+    _publish(backtest.report(done, rules, True), segment, sector, len(wanted) or len(symbols), rules, cover, len(runs))
+
+
+def _publish(result: dict, segment: str, sector: str, count: int, rules, cover, stretches: int = 1) -> None:
+    result.update(segment=segment, sector=sector, count=count, at=time.time(), exits=rules.exits, cover=cover, stretches=stretches)
+    if not math.isfinite(result["stats"]["cagr"]):
+        raise RuntimeError("The test produced no usable result")
+    last_backtest.clear()
+    last_backtest.update(result)
+
+
+def run_backtest(segment: str, count: int, sector: str, options: dict, years: tuple[int, int] | None = None) -> None:
+    if years:
+        return _backtest_years(segment, count, sector, options, years)
     job.say("Choosing the companies")
     parts, extra = None, {}
     if segment in universe.SIZE:  # the companies in the group at the time, not today's
@@ -380,8 +457,4 @@ def run_backtest(segment: str, count: int, sector: str, options: dict) -> None:
     fund = prices.load([NIFTY_FUND]).get(NIFTY_FUND)
     job.say("Replaying history, the engine first and then each strategy")
     result = backtest.lab(p, sig, rules, job.tick, fund["close"] if fund is not None and len(fund) > 1000 else None)
-    result.update(segment=segment, sector=sector, count=len(p.symbols), at=time.time(), exits=rules.exits, cover=cover)
-    if not math.isfinite(result["stats"]["cagr"]):
-        raise RuntimeError("The test produced no usable result")
-    last_backtest.clear()
-    last_backtest.update(result)
+    _publish(result, segment, sector, len(p.symbols), rules, cover)

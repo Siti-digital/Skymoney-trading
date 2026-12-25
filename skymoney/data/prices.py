@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -49,10 +49,10 @@ def _clean(frame: pd.DataFrame) -> pd.DataFrame:
     return f[~f.index.duplicated(keep="last")].sort_index()
 
 
-def _download(symbols: list[str], years: int) -> dict[str, pd.DataFrame]:
+def _download(symbols: list[str], years: int, start: str = "") -> dict[str, pd.DataFrame]:
     import yfinance as yf
-    raw = yf.download([ticker(s) for s in symbols], period=f"{years}y", interval="1d", auto_adjust=False, actions=False,
-                      group_by="ticker", progress=False, threads=8, timeout=20)
+    raw = yf.download([ticker(s) for s in symbols], **({"start": start} if start else {"period": f"{years}y"}), interval="1d", auto_adjust=False,
+                      actions=False, group_by="ticker", progress=False, threads=8, timeout=30 if start else 20)
     out = {}
     if raw is None or raw.empty:
         return out
@@ -111,6 +111,33 @@ def load(symbols: list[str], years: int = 5, progress=None) -> dict[str, pd.Data
                     out[s] = _to_frame(*old)
         if progress:
             progress(min(i + batch, len(missing)), len(missing))
+    return out
+
+
+def load_since_2007(symbols: list[str], end: date, progress=None) -> dict[str, pd.DataFrame]:
+    """Full histories for tests of older years, kept apart from the everyday ones.
+    A saved copy is good for as long as it reaches past `end`."""
+    fresh = min(clock.last_close_time(), datetime(end.year, end.month, end.day, tzinfo=clock.IST) + timedelta(days=7)).timestamp()
+    out, missing = {}, []
+    for s in symbols:
+        hit = db.hist_get(f"{s}|2007", fresh)
+        if hit is None:
+            missing.append(s)
+        elif len(hit[0]):
+            out[s] = _to_frame(*hit)
+    for i in range(0, len(missing), 40):
+        part = missing[i:i + 40]
+        got = _download(part, 0, "2006-12-01")
+        for s in part:
+            f = got.get(s)
+            if f is not None:
+                db.hist_put(f"{s}|2007", np.array([d.toordinal() for d in f.index.date]), f.to_numpy())
+                out[s] = f
+        if got:  # remember names Yahoo does not know, but not when the download itself failed
+            for s in set(part) - set(got):
+                db.hist_put(f"{s}|2007", np.zeros(0), np.zeros((0, 6)))
+        if progress:
+            progress(min(i + 40, len(missing)), len(missing))
     return out
 
 

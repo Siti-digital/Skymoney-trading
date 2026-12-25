@@ -25,6 +25,7 @@ log = logging.getLogger("skymoney")
 SYMBOL = re.compile(r"^[A-Z0-9&_-]{1,30}$")
 MOST = 10_000
 MOST_BACKTEST = 500
+FIRST_YEAR = 2008  # the company lists start here
 KNOWN = (ValueError, RuntimeError, NetError, brain.BrainError, kite.KiteError, guard.GuardError)
 KEY_SHAPES = {
     "upstox_token": re.compile(r"^[A-Za-z0-9_\-.=]{20,4000}$"),
@@ -280,7 +281,7 @@ class Api:
     def boot(self):
         return {"version": __version__, "segments": universe.SEGMENTS, "settings": config.load(), "limits": {k: list(v[1:]) for k, v in config.SPEC.items()},
                 "strategies": [{"key": s.key, "label": s.label, "family": s.family, "idea": s.idea} for s in LIBRARY],
-                "styles": {k: s.label for k, s in plan.STYLES.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power}
+                "styles": {k: s.label for k, s in plan.STYLES.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "backtest_years": [FIRST_YEAR, clock.now().year]}
 
     @call
     def state(self, since=0):
@@ -450,14 +451,21 @@ class Api:
         shape = {"enter": (0.5, 0.95, float), "max_positions": (1, 50, int), "stop_atr": (0.5, 8, float), "target_r": (0.5, 8, float), "max_days": (2, 250, int),
                  "risk_pct": (0.1, 5, float)}
         options = dict(options or {})
-        clean = {"exits": options.pop("exits", "swing")}
+        years, this_year = options.pop("years", None), clock.now().year
+        if years is not None:
+            if not isinstance(years, (list, tuple)) or len(years) != 2 or any(isinstance(y, bool) or y != int(y) for y in years):
+                raise ValueError("Choose a start year and an end year")
+            years = (int(years[0]), int(years[1]))
+            if not FIRST_YEAR <= years[0] <= years[1] <= this_year:
+                raise ValueError(f"Choose years from {FIRST_YEAR} to {this_year}, with the start before the end")
+        clean = {"exits": options.pop("exits", "positional")}
         if clean["exits"] not in ("fixed", "short", "swing", "positional"):
             raise ValueError("Unknown exit rule")
         for k, v in options.items():
             if k not in shape or isinstance(v, bool) or not isinstance(v, (int, float)) or not shape[k][0] <= v <= shape[k][1]:
                 raise ValueError(f"Check the value for {k.replace('_', ' ')}")
             clean[k] = shape[k][2](v)
-        return scanner.job.start("backtest", lambda: scanner.run_backtest(segment, count, sector, clean))
+        return scanner.job.start("backtest", lambda: scanner.run_backtest(segment, count, sector, clean, years))
 
     @call
     def backtest_result(self):

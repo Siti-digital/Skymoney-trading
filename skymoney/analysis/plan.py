@@ -177,8 +177,9 @@ def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float
 
 
 def choose_style(verdict: str, atr_pct: float, turnover: float, series: str) -> tuple[str, str]:
-    """Strong companies earn patience. Weak ones are only worth short trades, and
-    only when they trade enough to get out of."""
+    """Holds of months keep far more after costs than holds of weeks (diary, test 3),
+    so only weak or unknown companies get short trades, and weak ones only when they
+    trade enough to get out of."""
     crore = turnover / 1e7
     if verdict == "Strong":
         return "positional", "Strong company: suited to holding for months, up to a year"
@@ -190,7 +191,7 @@ def choose_style(verdict: str, atr_pct: float, turnover: float, series: str) -> 
         return "short", "Weak company: keep it to days or a couple of weeks"
     if verdict == "Unknown":
         return "short", "No reliable accounts: keep trades short and small"
-    return "swing", "Average company: suited to a swing of a few weeks"
+    return "positional", "Average company: held for 2 to 6 months, because costs eat most of what shorter trades make"
 
 
 def size(price: float, stop: float, capital: float, cash: float, risk_pct: float, max_pct: float, daily_turnover: float) -> dict:
