@@ -92,7 +92,7 @@ def test_upstox_takes_over_when_kite_fails_and_hands_back(keys, monkeypatch):
     assert feeds.active().name == "upstox" and feeds.standby() == "plan ended" and not feeds.last_error
     monkeypatch.setattr(feeds.FEEDS["kite"], "quotes", q(20))
     monkeypatch.setattr(feeds, "_kite_down", (time.time() - 1, "plan ended"))
-    assert feeds.quotes([indices.NIFTY], 0)["^NSEI"].price == 20 and feeds.standby() == ""
+    assert feeds.quotes([indices.NIFTY], -1)["^NSEI"].price == 20 and feeds.standby() == ""
 
 
 def test_not_signed_in_uses_upstox_but_never_delayed_prices(keys):

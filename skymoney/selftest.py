@@ -24,7 +24,7 @@ def attach(window) -> None:
                 if not raw:
                     continue
                 out.update(json.loads(raw))
-                if out["nav"] == 12 and "NIFTY" in out["top"] and "SENSEX" in out["top"] and "Account" in out["top"]:
+                if out["nav"] == 13 and "NIFTY" in out["top"] and "SENSEX" in out["top"] and "Account" in out["top"]:
                     out["ok"] = True
                     break
             for _ in range(60):  # the plain list must be there before any analysis

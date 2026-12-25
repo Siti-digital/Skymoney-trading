@@ -54,23 +54,52 @@ Mutual funds and bonds are ranked for research. Mutual fund orders are placed in
 ## How it decides
 
 1. **Company accounts** (profitability, growth, debt, cash, valuation) give Strong, Average or Weak.
-2. **Style.** Strong companies suit holding for months or years. Weak ones that trade heavily and move a lot suit short trades of days to a few weeks. Weak and thinly traded ones are avoided.
+2. **Style.** Strong and average companies suit holding for months, because costs eat most of what shorter trades make. Weak ones that trade heavily and move a lot suit short trades of days to a few weeks. Weak and thinly traded ones are avoided.
 3. **Twenty price strategies** vote. Each one's weight comes from how well it has ranked the stocks in that section so far, using only results known at the time.
-4. **Plan.** Target and stop come from support, resistance and simulated price paths. Position size follows the risk per trade in Settings.
+4. **Plan.** Target and stop come from support, resistance and simulated price paths. The number of simulated futures is in Settings, 500 to 10,000. More makes the "hits target first" chance steadier, not higher. Backtests always use 1,200. Position size follows the risk per trade in Settings.
 5. **AI review** explains the case, can move the vote by at most five points, and can pick between stop and target levels already calculated. It cannot invent a price or place an order.
 
 A "90% buy" vote means the strategies agree. It does **not** mean a 90% chance of profit.
 
 ## What the backtests showed
 
-Four years, after charges and slippage:
+Four years to 23 December 2026, after charges, slippage and dividends, with the default settings and the swing plan of 1 to 6 weeks, which was the default until 25 December 2026. Average companies now get the 2 to 6 month plan; [test 3 in the diary](docs/experiments.md) compares the two:
 
-| Section | Engine per year | Holding the same stocks equally | Engine's worst fall |
-|---|---|---|---|
-| Large cap | 12.4% (NIFTY: 9.4%) | 21.2% | -23.4% |
-| Small cap (250 names) | 33.6% | 38.4% | -28.9% |
+| Section | Engine per year | Same group, held equally | Plain 12-month momentum | NIFTY 50 fund | Engine's worst fall | Chance it is skill |
+|---|---|---|---|---|---|---|
+| Large cap (100) | 6.0% | 14.2% | 7.1% | 10.1% | -19.5% | 26% |
+| Mid cap (150) | 7.5% | 16.4% | 30.5% | 10.1% | -24.4% | 12% |
+| Small cap (250) | 17.6% | 14.9% | 26.8% | 10.1% | -44.8% | 33% |
 
-Simply holding beat the engine in both. All these figures are flattering, because the test uses today's index members, which leaves out companies that failed or dropped out. Strong buy votes made money about 50 to 54% of the time over 10 days. Use TEST mode for a good while before risking real money.
+**There is no good evidence yet that the engine beats simply holding.** It trailed in large and mid caps. In small caps it came out slightly ahead, with a much deeper fall. None of the "chance it is skill" figures is near the 95% that would count as good evidence. Small changes move the results by a few points a year, so read them as rough. Use TEST mode for a good while before risking real money.
+
+### Choosing the years
+
+On the Backtest page, set Period to **Choose years** and pick any start and end year from 2008. Both years are included. Long periods run in stretches of about five years so they fit in memory, take several minutes, and download older prices the first time. A backtest runs only when you press **Run test**; Analyse never starts one.
+
+### Momentum, in TEST only
+
+The Momentum page runs one simple rule with its own virtual money: once a month, hold the 20 small or mid caps that rose most over the past year, leaving out the latest month. On 2008 to 2022, years it had not been judged on before, it made 18.6% a year in small caps and 11.1% in mid caps, against 5.4% and 7.1% for holding the same groups. It also fell 79% and 74% along the way, and only the small-cap lead is clear evidence. It failed in large caps, so they are not offered.
+
+- Press **Start with TEST money** once, then **Make this month's changes** when the page says they are due (every 21 trading days).
+- It keeps its own cash and record, apart from the TEST account. It has no stop losses, because the tested rule had none.
+- It cannot place real orders.
+
+Details and failed ideas are in [the experiment diary](docs/experiments.md).
+
+### How the test is kept honest
+
+- **Companies of the time.** Each half-year uses AMFI's official size list from that date, so companies that later shrank, merged or failed are included. Those lists start in 2018; from 2008 to 2017 companies are ranked by the value traded in them each day. Prices of those no longer on NSE ship with the app.
+- **The live plan.** Stops, targets, time limits and the "costs eat the gain" rule come from the same code as the live screen, using only what was known the evening before. The 20 strategies tested alone use a fixed stop and target.
+- **Fair comparisons.** Held and momentum portfolios pay the same costs. NIFTY is a real index fund that keeps its dividends.
+
+What it still cannot do: company accounts are not tested, because their past publishing dates are not available, so every stock uses the holding time you pick. Partial sales suggested on the live screen are not replayed. Penny stocks and ETFs still use today's members. For penny stocks that makes the past look worse than it was, because many are penny stocks now only because they fell. Demergers are treated as neutral on the day.
+
+In early January and July, refresh the company lists (needs `openpyxl`, downloads about 600 MB the first time):
+
+```powershell
+D:/ai-env/Scripts/python.exe tools/build_history.py
+```
 
 ## Security
 

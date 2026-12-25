@@ -16,7 +16,7 @@ import pandas as pd
 
 from .ensemble import HORIZON
 
-PATHS = 1200
+PATHS = 1200  # simulated futures in a backtest, which needs thousands of plans. Live plans use the "futures" setting
 MAX_RR = 3.0  # far targets look good on paper and almost never fill
 
 
@@ -57,12 +57,11 @@ def levels(f: pd.DataFrame, price: float) -> dict:
     unit = max(atr_last(f), price * 0.002)
     hi, lo, n, k = f["high"].to_numpy(), f["low"].to_numpy(), len(f), 4
     points = []
-    for i in range(k, n - k):
-        fresh = 0.4 + 0.6 * i / n  # recent turns matter more
-        if hi[i] == hi[i - k:i + k + 1].max():
-            points.append((hi[i], fresh, "swing high"))
-        if lo[i] == lo[i - k:i + k + 1].min():
-            points.append((lo[i], fresh, "swing low"))
+    if n > 2 * k:
+        windows = np.lib.stride_tricks.sliding_window_view
+        for x, top, source in ((hi, windows(hi, 2 * k + 1).max(1), "swing high"), (lo, windows(lo, 2 * k + 1).min(1), "swing low")):
+            for i in (np.flatnonzero(x[k:n - k] == top) + k).tolist():
+                points.append((x[i], 0.4 + 0.6 * i / n, source))  # recent turns matter more
     recent = f.iloc[-120:]
     if recent["volume"].sum() > 0 and recent["high"].max() > recent["low"].min():
         mid = ((recent["high"] + recent["low"] + recent["close"]) / 3).to_numpy()
@@ -89,7 +88,7 @@ def levels(f: pd.DataFrame, price: float) -> dict:
     return {"support": below[:6], "resistance": above[:6], "atr": unit}
 
 
-def _futures(f: pd.DataFrame, days: int, drift: float, seed: int):
+def _futures(f: pd.DataFrame, days: int, drift: float, seed: int, paths: int = PATHS):
     """Simulated paths: real days replayed in random 5-day blocks, so gaps, wide
     ranges and quiet spells keep their true shape. Volatility is scaled to today's."""
     f = f.iloc[-300:]
@@ -103,20 +102,23 @@ def _futures(f: pd.DataFrame, days: int, drift: float, seed: int):
     r = (r - close.mean()) * scale + drift
     rng = np.random.default_rng(seed)
     blocks = math.ceil(days / 5)
-    start = rng.integers(0, max(1, len(r) - 5), size=(PATHS, blocks))
-    pick = (start[:, :, None] + np.arange(5)).reshape(PATHS, -1)[:, :days] % len(r)
+    start = rng.integers(0, max(1, len(r) - 5), size=(paths, blocks))
+    pick = (start[:, :, None] + np.arange(5)).reshape(paths, -1)[:, :days] % len(r)
     end = np.cumsum(r[pick, 3], axis=1)
-    begin = np.hstack([np.zeros((PATHS, 1)), end[:, :-1]])
+    begin = np.hstack([np.zeros((paths, 1)), end[:, :-1]])
     return {"open": np.exp(begin + r[pick, 0]), "high": np.exp(begin + r[pick, 1]), "low": np.exp(begin + r[pick, 2]), "close": np.exp(end)}
 
 
-def _outcome(sim: dict, stop: float, target: float, cost: float, days: int) -> dict:
+def _first(hit: np.ndarray, days: int) -> np.ndarray:
+    """The first day each path touched a level, or days + 1 if it never did."""
+    at = hit.argmax(1)
+    return np.where(hit[np.arange(len(hit)), at], at, days + 1)
+
+
+def _outcome(sim: dict, stop: float, target: float, day_s: np.ndarray, day_t: np.ndarray, cost: float, days: int) -> dict:
     """stop and target are ratios to entry. If one day touches both, assume the stop."""
-    hit_t, hit_s = sim["high"] >= target, sim["low"] <= stop
-    day_t = np.where(hit_t.any(1), hit_t.argmax(1), days + 1)
-    day_s = np.where(hit_s.any(1), hit_s.argmax(1), days + 1)
     win, loss = day_t < day_s, (day_s <= day_t) & (day_s <= days)
-    row = np.arange(PATHS)
+    row = np.arange(len(day_s))
     gap = np.minimum(stop, sim["open"][row, np.minimum(day_s, days - 1)])  # a gap down fills worse than the stop
     result = np.where(win, target, np.where(loss, gap, sim["close"][:, -1])) - 1 - cost
     held = np.minimum(np.minimum(day_t, day_s) + 1, days)
@@ -126,7 +128,7 @@ def _outcome(sim: dict, stop: float, target: float, cost: float, days: int) -> d
             "high_days": int(np.percentile(held[win] if win.sum() > 20 else held, 80))}
 
 
-def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float, cost: float, zones: dict | None = None) -> dict | None:
+def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float, cost: float, zones: dict | None = None, paths: int = PATHS) -> dict | None:
     """`edge` is the calibrated average return over HORIZON days for this score."""
     style = STYLES[style_key]
     if len(f) < 25 or price <= 0:
@@ -135,7 +137,7 @@ def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float
     unit = zones["atr"]
     # Half the measured edge: past averages always flatter the future.
     drift = float(np.clip(0.5 * edge / HORIZON, -0.0015, 0.0015))
-    sim = _futures(f, style.days, drift, zlib.crc32(symbol.encode()))
+    sim = _futures(f, style.days, drift, zlib.crc32(symbol.encode()), paths)
     if sim is None:
         return None
     stops = [(price - m * unit, "volatility") for m in np.linspace(style.min_stop, style.max_stop, 4)]
@@ -144,16 +146,20 @@ def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float
     reach = 1.2 * unit * math.sqrt(style.days)
     targets = [(z["price"] - 0.1 * unit, "at resistance") for z in zones["resistance"] if 0.4 * unit < z["price"] - 0.1 * unit - price <= reach]
     targets += [(price + m * unit * math.sqrt(style.days), "volatility") for m in (0.45, 0.65, 0.9, 1.2)]
-    best = None
+    best, reached = None, {t: None for t, _ in targets}
     for stop, stop_why in stops:
         if stop <= 0:
             continue
-        risk = price - stop
+        risk, day_s = price - stop, None
         for target, target_why in targets:
             rr = (target - price) / risk
             if not style.min_rr <= rr <= MAX_RR:
                 continue
-            o = _outcome(sim, stop / price, target / price, cost, style.days)
+            if day_s is None:
+                day_s = _first(sim["low"] <= stop / price, style.days)
+            if reached[target] is None:
+                reached[target] = _first(sim["high"] >= target / price, style.days)
+            o = _outcome(sim, stop / price, target / price, day_s, reached[target], cost, style.days)
             # Average outcome per rupee risked, preferring targets that are reached
             # reasonably often and levels the market has respected before.
             merit = o["ev"] / (risk / price) + 0.6 * min(o["p_target"], 0.45) + 0.05 * (stop_why == "below support") + 0.05 * (target_why == "at resistance")
@@ -167,12 +173,13 @@ def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float
             "p_target": round(best["p_target"], 3), "p_stop": round(best["p_stop"], 3), "ev_pct": round(100 * best["ev"], 2),
             "days": best["days"], "low_days": best["low_days"], "high_days": best["high_days"], "max_days": style.days,
             "risk_pct": round(100 * (price - stop) / price, 2), "gain_pct": round(100 * (target - price) / price, 2),
-            "sim": "simulated from this stock's last 300 days"}
+            "sim": f"{paths:,} simulated futures from this stock's last 300 days"}
 
 
 def choose_style(verdict: str, atr_pct: float, turnover: float, series: str) -> tuple[str, str]:
-    """Strong companies earn patience. Weak ones are only worth short trades, and
-    only when they trade enough to get out of."""
+    """Holds of months keep far more after costs than holds of weeks (diary, test 3),
+    so only weak or unknown companies get short trades, and weak ones only when they
+    trade enough to get out of."""
     crore = turnover / 1e7
     if verdict == "Strong":
         return "positional", "Strong company: suited to holding for months, up to a year"
@@ -184,7 +191,7 @@ def choose_style(verdict: str, atr_pct: float, turnover: float, series: str) -> 
         return "short", "Weak company: keep it to days or a couple of weeks"
     if verdict == "Unknown":
         return "short", "No reliable accounts: keep trades short and small"
-    return "swing", "Average company: suited to a swing of a few weeks"
+    return "positional", "Average company: held for 2 to 6 months, because costs eat most of what shorter trades make"
 
 
 def size(price: float, stop: float, capital: float, cash: float, risk_pct: float, max_pct: float, daily_turnover: float) -> dict:

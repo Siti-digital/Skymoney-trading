@@ -95,9 +95,11 @@ class Calibration:
         return {"hit": float(self.hit[i]), "mean": float(self.mean[i]), "base": self.base, "samples": self.samples}
 
 
-def calibrate(p: Panel, sig: Signals, cost: float, bins=8) -> Calibration:
-    fwd = (forward_return(p) - cost).to_numpy()
-    x = sig.composite.to_numpy()
+def calibrate(p: Panel, sig: Signals, cost: float, bins=8, upto: int | None = None) -> Calibration:
+    """`upto` limits it to outcomes already known on that day, for backtests."""
+    end = None if upto is None else max(0, upto - HORIZON)
+    fwd = (forward_return(p) - cost).to_numpy()[:end]
+    x = sig.composite.to_numpy()[:end]
     start = min(260, len(x) // 3)
     rows = slice(start, None, 5)
     x, fwd = x[rows].ravel(), fwd[rows].ravel()

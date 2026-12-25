@@ -62,8 +62,11 @@ def zscore(x: DF, n: int) -> DF:
     return (x - x.rolling(n).mean()) / x.rolling(n).std().replace(0, np.nan)
 
 
-def rank_score(x: DF, least=8) -> DF:
-    """Cross-sectional rank mapped to [-1, 1]. Needs enough peers to mean anything."""
+def rank_score(x: DF, p: Panel, least=8) -> DF:
+    """Cross-sectional rank mapped to [-1, 1]. Needs enough peers to mean anything.
+    Only stocks in the group on that day count as peers."""
+    if p.member is not None:
+        x = x.where(p.member)
     count = x.notna().sum(axis=1)
     r = x.rank(axis=1, pct=True).sub(0.5 / count.replace(0, np.nan), axis=0)
     return (2 * r - 1).where(count >= least)
@@ -105,11 +108,11 @@ def ts_momentum(p):
 def xs_momentum(p):
     r = np.log(p.close)
     vol = r.diff().rolling(126).std().replace(0, np.nan)
-    return rank_score((r.shift(21) - r.shift(252)) / vol)
+    return rank_score((r.shift(21) - r.shift(252)) / vol, p)
 
 
 def high_52w(p):
-    return rank_score(p.close / p.high.rolling(252, min_periods=200).max())
+    return rank_score(p.close / p.high.rolling(252, min_periods=200).max(), p)
 
 
 def donchian(p):
@@ -233,7 +236,7 @@ def stat_arb(p, n=60):
 def reversal(p):
     r = np.log(p.close)
     vol = r.diff().rolling(60).std().replace(0, np.nan)
-    return -rank_score(r.diff(5) / vol)
+    return -rank_score(r.diff(5) / vol, p)
 
 
 # ---------- volume and order flow ----------
@@ -267,7 +270,7 @@ def vwap(p, n=20):
 # ---------- risk, pattern, value ----------
 
 def low_volatility(p):
-    return -rank_score(np.log(p.close).diff().rolling(126).std())
+    return -rank_score(np.log(p.close).diff().rolling(126).std(), p)
 
 
 def candles(p):
@@ -320,5 +323,6 @@ BY_KEY = {s.key: s for s in LIBRARY}
 
 
 def compute(p: Panel, keys=None) -> dict[str, DF]:
+    seen = p.close.notna() if p.member is None else p.close.notna() & p.member
     with np.errstate(all="ignore"):
-        return {s.key: s.run(p).clip(-1, 1).where(p.close.notna()) for s in LIBRARY if keys is None or s.key in keys}
+        return {s.key: s.run(p).clip(-1, 1).where(seen) for s in LIBRARY if keys is None or s.key in keys}

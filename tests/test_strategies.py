@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -89,3 +91,30 @@ def test_owned_position_advice(panel):
 def test_tick_rounding():
     assert plan.tick(100.026, size=0.05) == 100.0 and plan.tick(100.026, down=False, size=0.05) == 100.05
     assert plan.tick(0.3, size=0.1) == 0.3
+
+
+def test_only_weak_or_unknown_companies_get_short_trades():
+    style = {v: plan.choose_style(v, 2.0, 5e8, "EQ")[0] for v in ("Strong", "Average", "Weak", "Unknown")}
+    assert style == {"Strong": "positional", "Average": "positional", "Weak": "short", "Unknown": "short"}
+
+
+def test_more_futures_steady_the_chances(panel):
+    f, day = panel.frame("S3"), 30
+    p = float(f["close"].iloc[-1])
+
+    def spread(paths):
+        return np.std([(plan._futures(f, day, 0, seed, paths)["high"].max(1) >= 1.05).mean() for seed in range(12)])
+    assert spread(10_000) < 0.6 * spread(500)
+    for paths in (500, 10_000):
+        made = plan.make(f, "S3", p, "positional", 0.004, 0.0035, paths=paths)
+        assert f"{paths:,}" in made["sim"] and 0 < made["p_target"] + made["p_stop"] <= 1
+
+
+def test_live_plans_use_the_futures_setting():
+    from skymoney import config
+    assert config.get("futures") == 5000
+    for bad in (0, 499, 10_001, "many"):
+        with pytest.raises(ValueError):
+            config.update({"futures": bad})
+    source = (Path(plan.__file__).parents[1] / "scanner.py").read_text("utf-8")
+    assert source.count("plan.make(") == source.count('config.get("futures"))') == 2

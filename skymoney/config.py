@@ -19,6 +19,7 @@ SPEC: dict[str, tuple] = {
     "penny_price": (20.0, 1.0, 100.0),
     "new_listing_days": (365, 30, 1095),
     "slippage_bps": (10.0, 0.0, 200.0),
+    "futures": (5_000, 500, 10_000),  # simulated price paths behind each live plan
     "min_buy_pct": (65, 50, 95),
     "ai_enabled": (True,),
     "ai_model": ("qwen3.5:4b", None),

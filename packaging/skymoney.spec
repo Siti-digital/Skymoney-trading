@@ -4,7 +4,7 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
 root = Path(SPECPATH).parent
-datas, binaries, hidden = [(str(root / "skymoney" / "ui"), "skymoney/ui")], [], ["keyring.backends.Windows"]
+datas, binaries, hidden = [(str(root / "skymoney" / "ui"), "skymoney/ui"), (str(root / "skymoney" / "data" / "past.bin.xz"), "skymoney/data")], [], ["keyring.backends.Windows"]
 for package in ("curl_cffi", "yfinance"):
     d, b, h = collect_all(package)
     datas += d; binaries += b; hidden += h

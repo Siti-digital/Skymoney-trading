@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -24,6 +24,8 @@ class Panel:
     close: pd.DataFrame
     volume: pd.DataFrame
     index: pd.Series  # NIFTY 50 close on the same dates
+    member: pd.DataFrame | None = None  # True while a stock belonged to the group; None means always
+    dividend: pd.DataFrame | None = None  # rupees a share, on the day the stock went ex-dividend
 
     @property
     def symbols(self) -> list[str]:
@@ -39,7 +41,7 @@ def ticker(symbol: str) -> str:
 
 def _clean(frame: pd.DataFrame) -> pd.DataFrame:
     """Drop rows that cannot be real trades and repair impossible high/low values."""
-    f = frame[list(FIELDS)].astype(float)
+    f = frame[[*FIELDS, *(["adj"] if "adj" in frame else [])]].astype(float)
     f = f[(f[["open", "high", "low", "close"]] > 0).all(axis=1)]
     f["volume"] = f["volume"].fillna(0).clip(lower=0)
     f["high"] = f[["open", "high", "close"]].max(axis=1)
@@ -47,10 +49,10 @@ def _clean(frame: pd.DataFrame) -> pd.DataFrame:
     return f[~f.index.duplicated(keep="last")].sort_index()
 
 
-def _download(symbols: list[str], years: int) -> dict[str, pd.DataFrame]:
+def _download(symbols: list[str], years: int, start: str = "") -> dict[str, pd.DataFrame]:
     import yfinance as yf
-    raw = yf.download([ticker(s) for s in symbols], period=f"{years}y", interval="1d", auto_adjust=False, actions=False,
-                      group_by="ticker", progress=False, threads=8, timeout=20)
+    raw = yf.download([ticker(s) for s in symbols], **({"start": start} if start else {"period": f"{years}y"}), interval="1d", auto_adjust=False,
+                      actions=False, group_by="ticker", progress=False, threads=8, timeout=30 if start else 20)
     out = {}
     if raw is None or raw.empty:
         return out
@@ -58,7 +60,7 @@ def _download(symbols: list[str], years: int) -> dict[str, pd.DataFrame]:
     for s in symbols:
         if ticker(s) not in raw.columns.get_level_values(0):
             continue
-        f = raw[ticker(s)].rename(columns=str.lower)
+        f = raw[ticker(s)].rename(columns=str.lower).rename(columns={"adj close": "adj"})
         f = _clean(f)
         f = f[f.index.date <= cutoff]  # never treat a half-finished day as a full bar
         if len(f):
@@ -68,7 +70,21 @@ def _download(symbols: list[str], years: int) -> dict[str, pd.DataFrame]:
 
 def _to_frame(days: np.ndarray, values: np.ndarray) -> pd.DataFrame:
     index = pd.DatetimeIndex([date.fromordinal(int(d)) for d in days])
-    return pd.DataFrame(values, index=index, columns=list(FIELDS))
+    return pd.DataFrame(values, index=index, columns=[*FIELDS, "adj"][:values.shape[1]])
+
+
+def _add_bar(f: pd.DataFrame, day, bar: list[float]) -> None:
+    """Append one day. A new bar has no later dividends, so its adjusted close is its close."""
+    f.loc[day] = [*bar, bar[3]] if "adj" in f else bar
+
+
+def _dividends(f: pd.DataFrame) -> pd.Series:
+    """Yahoo's adjusted close steps down by dividend / previous close on each ex-date."""
+    if "adj" not in f:
+        return pd.Series(0.0, index=f.index)
+    k = f["adj"] / f["close"]
+    share = 1 - k.shift() / k
+    return (share * f["close"].shift()).where((share > 0.0002) & (share < 0.5), 0.0)
 
 
 def load(symbols: list[str], years: int = 5, progress=None) -> dict[str, pd.DataFrame]:
@@ -76,7 +92,7 @@ def load(symbols: list[str], years: int = 5, progress=None) -> dict[str, pd.Data
     out, missing = {}, []
     for s in symbols:
         hit = db.hist_get(s, fresh_after)
-        if hit is None:
+        if hit is None or (len(hit[0]) and hit[1].shape[1] < 6):  # saved before dividends were kept
             missing.append(s)
         elif len(hit[0]):
             out[s] = _to_frame(*hit)
@@ -98,6 +114,33 @@ def load(symbols: list[str], years: int = 5, progress=None) -> dict[str, pd.Data
     return out
 
 
+def load_since_2007(symbols: list[str], end: date, progress=None) -> dict[str, pd.DataFrame]:
+    """Full histories for tests of older years, kept apart from the everyday ones.
+    A saved copy is good for as long as it reaches past `end`."""
+    fresh = min(clock.last_close_time(), datetime(end.year, end.month, end.day, tzinfo=clock.IST) + timedelta(days=7)).timestamp()
+    out, missing = {}, []
+    for s in symbols:
+        hit = db.hist_get(f"{s}|2007", fresh)
+        if hit is None:
+            missing.append(s)
+        elif len(hit[0]):
+            out[s] = _to_frame(*hit)
+    for i in range(0, len(missing), 40):
+        part = missing[i:i + 40]
+        got = _download(part, 0, "2006-12-01")
+        for s in part:
+            f = got.get(s)
+            if f is not None:
+                db.hist_put(f"{s}|2007", np.array([d.toordinal() for d in f.index.date]), f.to_numpy())
+                out[s] = f
+        if got:  # remember names Yahoo does not know, but not when the download itself failed
+            for s in set(part) - set(got):
+                db.hist_put(f"{s}|2007", np.zeros(0), np.zeros((0, 6)))
+        if progress:
+            progress(min(i + 40, len(missing)), len(missing))
+    return out
+
+
 def panel(frames: dict[str, pd.DataFrame], index: pd.Series) -> Panel:
     """Align on the index calendar. Gaps of up to 5 sessions carry the last close
     forward with zero volume, longer gaps stay empty."""
@@ -109,7 +152,25 @@ def panel(frames: dict[str, pd.DataFrame], index: pd.Series) -> Panel:
         raw = pd.DataFrame({s: f[field] for s, f in frames.items()}).reindex(days)
         parts[field] = raw.where(raw.notna(), filled)
     volume = pd.DataFrame({s: f["volume"] for s, f in frames.items()}).reindex(days).where(filled.notna())
-    return Panel(close=filled, volume=volume.fillna(0).where(filled.notna()), index=index, **parts)
+    return Panel(close=filled, volume=volume.fillna(0).where(filled.notna()), index=index, **parts,
+                 dividend=pd.DataFrame({s: _dividends(f) for s, f in frames.items()}).reindex(days).fillna(0.0))
+
+
+def _join_events(f: pd.DataFrame) -> pd.DataFrame:
+    """Yahoo leaves demergers in as crashes and dates a few splits wrongly. Trading
+    limits make a real overnight fall of 28% very rare, so scale the prices before
+    one to match. A gap after a long suspension can be real and is left alone."""
+    gap, away = f["open"] / f["close"].shift(), f.index.to_series().diff().dt.days
+    found = (gap < 0.72) & (away <= 7) & (f["close"].shift() >= 2)
+    if not found.any():
+        return f
+    # Everything before each event shrinks by it, and by every later one.
+    factor = gap.where(found, 1.0)[::-1].cumprod()[::-1].shift(-1).fillna(1.0)
+    f = f.copy()
+    for k in f.columns.difference(["volume"]):
+        f[k] *= factor
+    f["volume"] /= factor
+    return f
 
 
 def _fill_index(frames: dict[str, pd.DataFrame]) -> None:
@@ -127,7 +188,7 @@ def _fill_index(frames: dict[str, pd.DataFrame]) -> None:
     for d in sorted(seen)[-20:]:
         bar = indices.nifty_bar(d.date())
         if bar:
-            index.loc[d] = bar
+            _add_bar(index, d, bar)
     frames[INDEX] = index.sort_index()
 
 
@@ -147,17 +208,18 @@ def _append_nse_day(frames: dict[str, pd.DataFrame]) -> None:
             if not q or pd.Timestamp.fromtimestamp(q.ts, clock.IST).date() != day.date():
                 return
             bar = [q.prev_close, max(q.price, q.prev_close), min(q.price, q.prev_close), q.price, 0.0]
-        frames[INDEX].loc[day] = bar
+        _add_bar(frames[INDEX], day, bar)
     for s, f in frames.items():
         row = bhav["rows"].get(f"{s}|EQ") or bhav["rows"].get(f"{s}|BE")
         # A mismatch with yesterday's close means a split or bonus that Yahoo has
         # not applied yet: leave the bar out rather than invent a crash.
         if row and f.index[-1] < day and row["prev"] > 0 and abs(f["close"].iloc[-1] / row["prev"] - 1) < 0.02:
-            f.loc[day] = [row[k] for k in FIELDS]
+            _add_bar(f, day, [row[k] for k in FIELDS])
 
 
-def load_panel(symbols: list[str], years: int = 5, progress=None) -> Panel:
-    frames = load([INDEX, *symbols], years, progress)
+def load_panel(symbols: list[str], years: int = 5, progress=None, extra: dict[str, pd.DataFrame] | None = None) -> Panel:
+    """`extra` holds ready-made histories, such as companies no longer listed."""
+    frames = {s: _join_events(f) for s, f in load([INDEX, *symbols], years, progress).items()} | (extra or {})
     _append_nse_day(frames)
     _fill_index(frames)
     if INDEX not in frames:
