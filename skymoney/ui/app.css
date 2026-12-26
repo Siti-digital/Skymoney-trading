@@ -12,7 +12,7 @@
 html, body { height: 100%; margin: 0; }
 body {
   background: var(--bg); color: var(--ink); font: 13px/1.45 var(--ui); overflow: hidden;
-  display: grid; grid: 54px minmax(0, 1fr) / 172px minmax(0, 1fr) auto; grid-template-areas: "top top top" "nav main side";
+  display: grid; grid: 54px auto minmax(0, 1fr) / 172px minmax(0, 1fr) auto; grid-template-areas: "top top top" "alarms alarms alarms" "nav main side";
 }
 [hidden] { display: none !important; }
 button, input, select { font: inherit; color: inherit; }
@@ -43,6 +43,9 @@ body.power #top { box-shadow: inset 0 2px 0 var(--down); }
 .mode button { border: 0; background: none; padding: 4px 14px; border-radius: 4px; color: var(--ink-2); font-weight: 600; cursor: pointer; }
 .mode button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); }
 body.power .mode button[aria-pressed=true] { background: var(--down); color: #1a0905; }
+
+#alarms { grid-area: alarms; } #alarms > div { display: flex; align-items: center; gap: 14px; padding: 9px 16px; background: #35140d; border-bottom: 1px solid var(--down); color: #ffd9d0; } #alarms > div.pause { background: #2b2312; border-color: var(--accent); color: var(--ink); }
+.rank { font: 600 11px var(--num); color: var(--accent); margin-left: 7px; }
 
 #nav { grid-area: nav; border-right: 1px solid var(--line); padding: 12px 8px; overflow: auto; }
 #nav button { display: flex; width: 100%; padding: 7px 10px; border: 0; border-radius: 5px; background: none; text-align: left; color: var(--ink-2); cursor: pointer; }

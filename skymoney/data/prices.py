@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -87,8 +88,10 @@ def _dividends(f: pd.DataFrame) -> pd.Series:
     return (share * f["close"].shift()).where((share > 0.0002) & (share < 0.5), 0.0)
 
 
-def load(symbols: list[str], years: int = 5, progress=None) -> dict[str, pd.DataFrame]:
-    fresh_after = clock.last_close_time().timestamp()
+def load(symbols: list[str], years: int = 5, progress=None, age: float = 0.0) -> dict[str, pd.DataFrame]:
+    """`age` accepts a saved history up to that many seconds old. By default it must
+    hold the latest finished session."""
+    fresh_after = min(clock.last_close_time().timestamp(), time.time() - age)
     out, missing = {}, []
     for s in symbols:
         hit = db.hist_get(s, fresh_after)
@@ -109,6 +112,8 @@ def load(symbols: list[str], years: int = 5, progress=None) -> dict[str, pd.Data
                 old = db.hist_get(s, 0)
                 if old is not None and len(old[0]):
                     out[s] = _to_frame(*old)
+                elif age and got:  # Yahoo answered for others and does not know this one: ask again when `age` is over
+                    db.hist_put(s, np.empty(0), np.empty((0, 6)))
         if progress:
             progress(min(i + batch, len(missing)), len(missing))
     return out

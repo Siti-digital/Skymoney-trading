@@ -107,21 +107,26 @@ def assess(facts: dict | None, sector: str = "") -> dict:
     capital = (_at(facts["assets"], 0) or 0) - (_at(facts["cur_liab"], 0) or 0)
     roce = _ratio(_at(facts["ebit"], 0), capital) if capital > 0 and _at(facts["cur_liab"], 0) else None
     de = _ratio(_at(debt, 0), _at(equity, 0)) if (_at(equity, 0) or 0) > 0 else None
-    interest = abs(_at(facts["interest"], 0) or 0)
-    cover = _ratio(_at(facts["ebit"], 0), interest) if interest else None
+    interest = _at(facts["interest"], 0)
+    cover = _ratio(_at(facts["ebit"], 0), abs(interest)) if interest else None
+    # No interest is perfect only when it is known to be none. A blank line says nothing.
+    no_interest = 1.0 if interest == 0 or (interest is None and de is not None and de < 0.02) else None
     earned = [(o, p) for o, p in zip(facts["ocf"][:3], profit[:3]) if o is not None and p is not None]
     total_profit = sum(p for _, p in earned)
     cash_conv = sum(o for o, _ in earned) / total_profit if earned and total_profit > 0 else None
     margin = _ratio(_at(facts["ebit"], 0), _at(sales, 0))
     pe, pb, roa = i.get("trailingPE"), i.get("priceToBook"), i.get("returnOnAssets")
-    peg = pe / (profit_g * 100) if pe and profit_g and profit_g > 0.02 else None
+    # A profit that stands still or shrinks makes any price expensive for its growth.
+    peg = pe / (100 * max(profit_g, 0.001)) if pe and profit_g is not None else None
+    # Growth into a loss has no percentage, but it is the worst kind.
+    grown = 0.0 if (_at(profit, 0) or 0) < 0 else _scale(profit_g, 0.0, 0.2 if lender else 0.22)
     losses = sum(1 for p in profit[:4] if p is not None and p < 0)
     pio = piotroski(facts)
 
     if lender:  # borrowing is a bank's raw material, so debt ratios do not apply
         pillars = {
             "Quality": [_scale(roe, 0.05, 0.17), _scale(roa, 0.002, 0.018)],
-            "Growth": [_scale(sales_g, 0.0, 0.18), _scale(profit_g, 0.0, 0.2)],
+            "Growth": [_scale(sales_g, 0.0, 0.18), grown],
             "Safety": [_scale(_ratio(_at(equity, 0), _at(facts["assets"], 0)), 0.04, 0.12), 1.0 if not losses else 0.0],
             "Value": [_scale(pb, 5, 1), _scale(pe, 40, 10)],
         }
@@ -129,8 +134,8 @@ def assess(facts: dict | None, sector: str = "") -> dict:
     else:
         pillars = {
             "Quality": [_scale(roce, 0.06, 0.22), _scale(roe, 0.05, 0.2), _scale(margin, 0.03, 0.2)],
-            "Growth": [_scale(sales_g, 0.0, 0.18), _scale(profit_g, 0.0, 0.22)],
-            "Safety": [_scale(de, 2.0, 0.3), _scale(cover, 1.5, 8.0) if interest else 1.0, 1.0 if not losses else max(0.0, 0.5 - losses / 4)],
+            "Growth": [_scale(sales_g, 0.0, 0.18), grown],
+            "Safety": [_scale(de, 2.0, 0.3), _scale(cover, 1.5, 8.0) if interest else no_interest, 1.0 if not losses else max(0.0, 0.5 - losses / 4)],
             "Cash": [_scale(cash_conv, 0.2, 0.95), 1.0 if (_at(facts["fcf"], 0) or 0) > 0 else 0.0 if facts["fcf"] else None],
             "Value": [_scale(pe, 80, 15) if pe else (0.0 if losses else None), _scale(peg, 3.5, 1.0)],
         }

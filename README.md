@@ -42,6 +42,12 @@ Choose the source in Settings and switch whenever you like.
 
 Settings has two switches: where prices come from, and which Zerodha app places real orders. Keys for a Personal and a Connect app are both kept, so you can move between plans without pasting them again. The top bar names the price source in use and the time of its latest price. A Personal app has no prices, live or delayed.
 
+## Real stop losses
+
+A real stop loss is an order that waits at Zerodha. When the price reaches the stop, Zerodha places a sale with a lowest price 3% below it. In shares that may move only 5% a day it is 1%, because Zerodha refuses prices outside the day's limits. A share that opens far below its stop can still jump past the order. Skymoney then shows a red warning until the shares are sold or protected again. It looks once when it starts and once a minute during market hours, and it needs to be open and signed in for that. It never sells by itself.
+
+Stops set with an older version keep 1% of room until you change them.
+
 ## Connecting Zerodha for POWER mode
 
 1. Create a **Personal** app (free) at [Kite developers](https://developers.kite.trade/apps).
@@ -55,31 +61,32 @@ Mutual funds and bonds are ranked for research. Mutual fund orders are placed in
 
 1. **Company accounts** (profitability, growth, debt, cash, valuation) give Strong, Average or Weak.
 2. **Style.** Strong and average companies suit holding for months, because costs eat most of what shorter trades make. The usual hold is 6 months, and Settings can change it for each section. ETFs keep swings of a few weeks, because tests gave no clear reason to change them. Penny stocks and new arrivals were not tested, so each share gets its own period there. Weak ones that trade heavily and move a lot suit short trades of days to a few weeks. Weak and thinly traded ones are avoided.
-3. **Twenty price strategies** vote. Each one's weight comes from how well it has ranked the stocks in that section so far, using only results known at the time.
+3. **Twenty price strategies** vote. Each one's weight comes from how well it has ranked the stocks in that section so far, using only results known at the time. They learn from the companies that were in the section back then, not only from today's list. The first scan of a section each month takes a little longer for that reason.
 4. **News.** Headlines of the past week, from Upstox, four business papers and NSE filings, may move the vote by at most five points. The limit is there because old news cannot be tested.
-5. **Plan.** Target and stop come from support, resistance and simulated price paths. The engine suggests one of four styles and an exact period inside it (1 day to 1 year). You can open all ten periods; five years is never suggested, because it cannot be checked. The number of simulated futures is in Settings, 500 to 10,000, and Backtest has its own. More makes the "hits target first" chance steadier, not higher. Position size follows the risk per trade in Settings.
+5. **Plan.** Target and stop come from support, resistance and simulated price paths. Every path assumes that the market grows by 10% a year, which is too high in a bad decade. The engine suggests one of four styles and an exact period inside it (1 day to 1 year). You can open all ten periods; five years is never suggested, because it cannot be checked. The number of simulated futures is in Settings, 500 to 10,000, and Backtest has its own. More makes the "hits target first" chance steadier, not higher. Position size follows the risk per trade in Settings.
 6. **AI review** explains the case, reads the headlines, can suggest a holding period, and can pick between stop and target levels already calculated. It never changes the signal, invents a price or places an order.
 
 | Signal | Meaning |
 |---|---|
-| **Buy** (green) | Enough votes, a sound company and a plan that pays after costs. |
+| **Buy** (green) | Enough votes, a sound company and a plan that pays after costs. #1 to #10 mark the strongest in the list. The backtest buys only those. |
 | **Sell** (red) | A steady fall with more sell votes than buy votes. It can be sold short, for the same day only, because that is all NSE's cash market allows. [In tests](docs/experiments.md) such short sales lost a little after costs, so treat it as a warning first. |
 | **Watch** (blue) | Not good enough yet. |
 | **Avoid** (yellow) | It keeps changing direction and ends where it began, or it is a weak company that hardly trades. This describes the past two months. In tests such shares were no harder to predict afterwards than others. |
 
 A "90% buy" vote means the strategies agree. It does **not** mean a 90% chance of profit.
 
-The "hits target first" chances were checked on 329,240 plans from 2018 to 2026. Up to six weeks they were right within 3 points on average. For 3 months to a year the target was hit 4 to 6 points more often than promised, in years when the market rose strongly. [Test 4 in the diary](docs/experiments.md) has the details.
+The "hits target first" chances were checked on 88,499 plans from 2018 to 2026. For every holding time from 4 days to a year they were right within 1.5 points on average. [Test 8 in the diary](docs/experiments.md) has the details.
 
 ## Screens worth knowing
 
 - **Top performers** lists the biggest risers and fallers of today and of the trading day before. The refresh time is set on that page, from 1 second to 1 hour, 5 minutes by default. It shows what has moved already, not what will.
 - **Charts** open for every instrument, from one day to ten years. Your entry, target, stop loss and waiting orders are drawn on them, and the last candle moves with live prices.
-- **Portfolio** shows the holding period behind each position, the one the engine advised, and the days gone and left. **Reanalyze** checks today whether waiting still pays, and can set a new period with its own stop and target.
+- **Portfolio** shows the holding period behind each position, the one the engine advised, and the days gone and left. **Reanalyze** checks today whether waiting still pays, and can set a new period with its own stop and target. It says Sell when buy votes are below 35%, as the backtest does.
+- **Scorecard** writes down what the engine promised for the strongest Buys of every large, mid and small cap analysis, and follows each one on real prices to its end, bought or not. After 30 finished promises it compares the promised average with the real one. It says **Pause** when the gap is too wide for bad luck, or when an account falls 30% below its best, which happened on about 1 day in 100 in the tests. It gives advice only: it never blocks or places an order.
 
 ## What the backtests showed
 
-Four years to 23 December 2026, after charges, slippage and dividends, with the default settings and the swing plan of 1 to 6 weeks, which was the default until 25 December 2026. Holding for months has replaced it; see the second table:
+**The swing plan of 1 to 6 weeks**, the default until 25 December 2026. Four years to 23 December 2026, after charges, slippage and dividends. Holding for months has replaced it; see the second table:
 
 | Section | Engine per year | Same group, held equally | Plain 12-month momentum | NIFTY 50 fund | Engine's worst fall | Chance it is skill |
 |---|---|---|---|---|---|---|
@@ -87,17 +94,19 @@ Four years to 23 December 2026, after charges, slippage and dividends, with the 
 | Mid cap (150) | 7.5% | 16.4% | 30.5% | 10.1% | -24.4% | 12% |
 | Small cap (250) | 17.6% | 14.9% | 26.8% | 10.1% | -44.8% | 33% |
 
-**There is no good evidence yet that the engine beats simply holding.** It trailed in large and mid caps. In small caps it came out slightly ahead, with a much deeper fall. None of the "chance it is skill" figures is near the 95% that would count as good evidence. Small changes move the results by a few points a year, so read them as rough. Use TEST mode for a good while before risking real money.
+**There is no good evidence yet that the engine beats simply holding.** It trailed in large and mid caps. In small caps it came out slightly ahead, with a much deeper fall. None of the "chance it is skill" figures is near the 95% that would count as good evidence, and they were worked out with an easier rule than the app uses now. Small changes move the results by a few points a year, so read them as rough. Use TEST mode for a good while before risking real money.
 
-**Holding for 6 months.** This is the plan the app now suggests for strong and average companies. Checked on 2018 to 2026:
+**Holding for 6 months.** This is the plan the app now suggests for strong and average companies. The engine as it is now, on 2018 to 2026, as the average of six settings:
 
-| Section | Return a year | Worst fall | Same group, held equally | Its worst fall |
-|---|---|---|---|---|
-| Large cap | 10.1% | -16% | 11.1% | -42% |
-| Mid cap | 10.7% | -28% | 11.7% | -48% |
-| Small cap | 12.4% | -22% | 10.0% | -63% |
+| Section | Return a year | After income tax, about | Worst fall | Same group, held equally | Its worst fall |
+|---|---|---|---|---|---|
+| Large cap | 7.9% | 6% | -26% | 11% | -42% |
+| Mid cap | 12.7% | 10% | -22% | 12% | -48% |
+| Small cap | 17.7% | 14% | -27% | 10% | -63% |
 
-The falls are much smaller than when holding, but the return is about the same. Read the returns as rough: moving the time limit by a few days changed them by up to 3 points. A different period for each section (9 months for mid caps, 3 for small caps) looked better at first, but the gain was mostly luck or extra risk. [Test 5 in the diary](docs/experiments.md) has the details, and Settings can still change the period.
+A NIFTY 50 fund made 11.7% a year over the same years, and about 10.7% after tax when sold once at the end. So in large caps a simple index fund did better. In small caps the engine did better, but these years were used to improve it, so expect less. The falls are much smaller than when holding. Read the returns as rough: moving the time limit by a few days changed them by up to 3 points. A different period for each section (9 months for mid caps, 3 for small caps) looked better at first, but the gain was mostly luck or extra risk. [Test 5 in the diary](docs/experiments.md) has the details, and Settings can still change the period.
+
+The Backtest page also shows the result after income tax, and what idle cash could add in a liquid fund. Tax takes 2 to 4 points a year. "Chance it is skill" allows for about 200 versions of the rules tried while building the engine.
 
 ### Choosing the years
 
@@ -133,7 +142,7 @@ Details and failed ideas are in [the experiment diary](docs/experiments.md).
 - **The live plan.** Stops, targets, time limits and the "costs eat the gain" rule come from the same code as the live screen, using only what was known the evening before. The 20 strategies tested alone use a fixed stop and target.
 - **Fair comparisons.** Held and momentum portfolios pay the same costs. NIFTY is a real index fund that keeps its dividends.
 
-What it still cannot do: company accounts are not tested, because their past publishing dates are not available, so every stock uses the holding time you pick. Partial sales suggested on the live screen are not replayed. Penny stocks and ETFs still use today's members. For penny stocks that makes the past look worse than it was, because many are penny stocks now only because they fell. Demergers are treated as neutral on the day.
+What it still cannot do: company accounts are not tested, because their past publishing dates are not available, so every stock uses the holding time you pick. Partial sales suggested on the live screen are not replayed. Tax leaves out surcharge. Penny stocks and ETFs still use today's members. For penny stocks that makes the past look worse than it was, because many are penny stocks now only because they fell. Demergers are treated as neutral on the day.
 
 In early January and July, refresh the company lists (needs `openpyxl`, downloads about 600 MB the first time):
 

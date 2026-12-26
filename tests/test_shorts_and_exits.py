@@ -10,7 +10,7 @@ from test_brokers import FRESH, ITEM, market, prepare, step, zerodha  # noqa: F4
 
 from skymoney import clock, config, db, holding
 from skymoney.broker import guard, kite, paper
-from skymoney.data import prices
+from skymoney.data import feeds, prices
 
 
 def short(qty=100, **kw):
@@ -161,7 +161,7 @@ def test_a_real_short_needs_the_ticket_and_gets_a_buying_stop(power):
     power["orders"] = [{"order_id": "OID1", "status": "COMPLETE", "filled_quantity": 10, "average_price": 100}]
     assert "sold short 10, stop loss placed" in guard.protect_filled()[0]
     _, a, k = power["calls"][-1]
-    assert a == ("ABC", "BUY", 10, "SL", "MIS", 104.05, 103.0) and k["tag"] == guard.STOP_TAG
+    assert a == ("ABC", "BUY", 10, "SL", "MIS", 106.1, 103.0) and k["tag"] == guard.STOP_TAG
 
 
 @pytest.mark.parametrize("bad", [{"stop": None}, {"stop": 99.0}, {"stop": 130.0}, {"target": None}, {"target": 101.0}, {"product": "CNC"}, {"side": "BUY"},
@@ -219,7 +219,7 @@ def test_real_exits_change_only_through_a_ticket(power):
     t = guard.prepare_exits(ITEM, 92.0, 118.0, FRESH(), {"period": "6M", "advised": "6M", "p_target": 0.4})
     assert not power["calls"] and (t["old_stop"], t["old_target"]) == (94.0, 111.0)
     guard.confirm(t["ticket"])
-    assert power["calls"] == [("gtt", ("ABC", 10, 100.0, 92.0, 91.05, 118.0, 42))]  # changes the one in place, so there are never two
+    assert power["calls"] == [("gtt", ("ABC", 10, 100.0, 92.0, 89.2, 118.0, 42))]  # changes the one in place, so there are never two
     assert json.loads(db.one("SELECT body FROM live_plans WHERE symbol='ABC'")["body"])["period"] == "6M"
     with pytest.raises(guard.GuardError):
         guard.confirm(t["ticket"])
@@ -248,3 +248,74 @@ def test_the_settings_limits_still_apply_to_shorts(power):
     config.update({"power_max_order": 1000})
     with pytest.raises(guard.GuardError, match="above your limit"):
         sell_short(qty=11)
+
+
+# ---------- did the stop really sell? ----------
+
+def fired(status="triggered", **leg):
+    """A stop order as Zerodha lists it after the price reached it."""
+    return {"id": 5, "status": status, "type": "two-leg", "symbol": "ABC", "triggers": [95.0, 110.0], "qty": 10, "side": "SELL", "updated": "",
+            "fired": {"what": "stop loss", "price": 92.15, "order_id": "", "why": ""} | leg if status == "triggered" else None}
+
+
+@pytest.fixture
+def look(power, monkeypatch):
+    """Look again a minute later, every time it is called."""
+    power["holdings"] = [{"tradingsymbol": "ABC", "left": 10, "sellable": 10, "qty": 10}]
+    for x in (guard.alarms, guard._doubts, guard._quiet):
+        x.clear()
+
+    def again():
+        monkeypatch.setattr(guard, "_looked", 0.0)
+        return guard.watch_exits()
+    yield power, again
+    guard.alarms.clear(), guard._doubts.clear(), guard._quiet.clear()
+
+
+def test_a_refused_stop_raises_the_alarm_once_and_places_nothing(look):
+    state, again = look
+    state["gtts"] = [fired(why="Order price is outside the circuit limits.")]
+    text, = again()
+    assert "REFUSED" in text and "circuit limits" in text and "NO STOP LOSS" in text and list(guard.alarms.values()) == [text]
+    assert not again() and guard.alarms and not state["calls"]
+    guard.dismiss("gtt 5")
+    assert not guard.alarms and not again() and not guard.alarms
+
+
+def test_a_stop_order_still_waiting_gets_one_minute(look):
+    state, again = look
+    state["gtts"] = [fired(order_id="77")]
+    state["orders"] = [{"order_id": "77", "status": "OPEN", "transaction_type": "SELL", "product": "CNC", "filled_quantity": 4}]
+    assert not again() and not guard.alarms
+    text, = again()
+    assert "6 shares are NOT SOLD" in text and "92.15" in text
+    state["orders"][0] |= {"status": "COMPLETE", "filled_quantity": 10}
+    assert not again() and not guard.alarms
+
+
+@pytest.mark.parametrize("change", [{"holdings": []}, {"gtts": [fired(), fired("active") | {"id": 6}]}, {"gtts": [fired() | {"side": "BUY"}]}, {"gtts": [fired("cancelled")]}, {"gtts": [fired("deleted")]}])
+def test_no_alarm_when_nothing_is_wrong(look, change):
+    state, again = look
+    state["gtts"] = [fired()]
+    state.update(change)
+    assert not again() and not guard.alarms
+
+
+@pytest.mark.parametrize("status", ["disabled", "rejected", "expired"])
+def test_an_exit_zerodha_switched_off_is_shouted(look, status):
+    state, again = look
+    state["gtts"] = [fired(status)]
+    assert "switched off" in again()[0]
+
+
+def test_the_stuck_stop_of_a_day_trade_is_noticed(look):
+    state, again = look
+    state["orders"] = [{"order_id": "9", "status": "OPEN", "order_type": "SL", "transaction_type": "BUY", "product": "MIS"}]
+    assert not again()
+    assert "NOT BOUGHT BACK" in again()[0]
+
+
+def test_a_stop_has_room_to_sell_but_stays_inside_the_days_limits():
+    q = lambda band: feeds.Quote(100.0, 99.0, time.time(), lower=100 * (1 - band), upper=100 * (1 + band))  # noqa: E731
+    assert [guard._room(q(b), ITEM) for b in (.05, .10, .20)] == [.01, .03, .03]
+    assert guard._room(FRESH(), ITEM) == .03 and guard._room(FRESH(), ITEM | {"series": "BE"}) == .01

@@ -80,13 +80,13 @@ def test_checking_an_old_plan_against_new_prices():
 
 @pytest.mark.parametrize("now,evs,price,verdict", [
     ({"ev_pct": 1.0}, {"9M": 2.0}, 100, "keep"), ({"ev_pct": -1.0}, {"9M": 2.0}, 100, "change"), ({"ev_pct": -1.0}, {"9M": -2.0, "1W": -2.0}, 100, "sell"), ({"ev_pct": 1.0}, {"9M": 2.0}, 80, "sell")])
-def test_reanalyze_verdicts(monkeypatch, now, evs, price, verdict):
+def test_reanalyze_verdicts(monkeypatch, now, evs, price, verdict, bull=0.3, bear=0.3):
     p = make_panel(days=300)
     s = scanner.Scan()
     s.segment, s.items, s.panel = "large", {"S0": {"symbol": "S0", "name": "S", "kind": "equity", "series": "EQ"}}, p
     s.health, s.news = {"S0": {"verdict": "Strong"}}, {}
-    s.signals = type("X", (), {k: p.close * 0 + 0.3 for k in ("bull", "bear", "composite")})()
-    s.calib = type("C", (), {"lookup": lambda self, x: {"mean": 0.0}})()
+    s.signals = type("X", (), {k: p.close * 0 + v for k, v in (("bull", bull), ("bear", bear), ("composite", bull - bear))})()
+    s.calib = type("C", (), {"lookup": lambda self, x: {"lead": 0.0}})()
     monkeypatch.setattr(scanner, "_live_price", lambda item, quotes, f: (price, 0.0))
     monkeypatch.setattr(plan, "check", lambda *a: {"p_target": .3, "p_stop": .3, "p_gain": .5, "pace": .1, "days": 10, "paths": 100, **now})
     monkeypatch.setattr(plan, "make_all", lambda *a, **k: {x: {"style": x, "label": plan.PERIODS[x].label, "ev_pct": v, "pace": v} for x, v in evs.items()})
@@ -99,6 +99,10 @@ def test_reanalyze_verdicts(monkeypatch, now, evs, price, verdict):
         monkeypatch.setattr(plan, "make_all", lambda *a, **k: {x: {"style": x, "label": plan.PERIODS[x].label, "ev_pct": v, "pace": v} for x, v in (("6M", 0.5), ("1Y", 3.0))})
         out = scanner._review(s, held, {})  # the section's usual hold is offered as that, not as the best on the table
         assert out["best"] == "6M" and "usual hold for large caps" in out["why"] and "best" not in out["why"]
+
+
+def test_reanalyze_sells_when_the_votes_have_gone(monkeypatch):
+    test_reanalyze_verdicts(monkeypatch, {"ev_pct": 1.0}, {"9M": 2.0}, 100, "sell", bull=0.1, bear=0.6)
 
 
 # ---------- news ----------

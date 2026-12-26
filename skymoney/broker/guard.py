@@ -33,6 +33,11 @@ _first_pass = True
 _misses: dict[str, int] = {}  # what went wrong on consecutive passes, so that one hiccup is not shouted
 STOP_TAG, EXIT_TAG = "skymoneysl", "skymoneyexit"
 STOPS = ("SL", "SL-M")
+ROOM, NARROW_ROOM = 0.03, 0.01  # how far past the stop a sale may still fill
+alarms: dict[str, str] = {}  # exits that fired and did not sell, shown until that is put right
+_doubts: set[str] = set()  # exits that were still waiting to fill at the last look
+_quiet: set[str] = set()  # alarms the user has read and closed
+_looked = 0.0
 FINAL = ("COMPLETE", "CANCELLED", "CANCELLED AMO", "REJECTED")
 
 
@@ -214,7 +219,7 @@ def prepare(item: dict, side: str, qty: int, order_type: str, limit: float | Non
         if qty > can:
             raise GuardError(f"You can sell {max(0, can)} of these right now. To sell first and buy back today, choose Short sale")
         stop = target = None
-    order = {"symbol": item["symbol"], "tradingsymbol": symbol, "isin": item.get("isin", ""), "side": side, "qty": qty, "type": order_type,
+    order = {"symbol": item["symbol"], "tradingsymbol": symbol, "isin": item.get("isin", ""), "side": side, "qty": qty, "type": order_type, "room": _room(quote, item),
              "price": limit, "product": product, "stop": stop, "target": target, "amo": not session, "tick": inst["tick"], "short": short, "cover": cover,
              "edge": upper if short else lower, "tag": EXIT_TAG if cover or side == "SELL" and not short else "skymoney" + secrets.token_hex(5), "plan": None if short or cover else plan}
     ticket = secrets.token_urlsafe(24)
@@ -236,8 +241,7 @@ def prepare_exits(item: dict, stop: float | None, target: float | None, quote, p
         raise GuardError("Changing exits needs a live price while the market is open. Choose a live price source in Settings, or do it after 3:30 pm")
     symbol, price = kite.trading_symbol(item), quote.price
     inst = kite.instruments().get(symbol)
-    qty = sum(h["left"] for h in kite.holdings() if h["tradingsymbol"] == symbol) + sum(p["qty"] for p in kite.positions()
-                                                                                    if p["tradingsymbol"] == symbol and p["product"] == "CNC" and p["qty"] > 0)
+    qty = _held(kite.holdings(), kite.positions()).get(symbol, 0)
     if not inst or qty <= 0:
         raise GuardError("You do not hold this as delivery shares")
     if not stop or not target or not math.isfinite(stop) or not math.isfinite(target) or not 0 < stop < price < target:
@@ -246,14 +250,34 @@ def prepare_exits(item: dict, stop: float | None, target: float | None, quote, p
     if len(found) > 1 or (found and found[0]["type"] != "two-leg"):
         raise GuardError("This stock has other GTT orders in Kite. Change them there")
     stop, target = tick(stop, size=inst["tick"]), tick(target, size=inst["tick"])
-    order = {"exits": True, "symbol": item["symbol"], "tradingsymbol": symbol, "qty": int(qty), "last": price, "stop": stop, "target": target, "tick": inst["tick"],
+    order = {"exits": True, "symbol": item["symbol"], "tradingsymbol": symbol, "qty": int(qty), "last": price, "stop": stop, "target": target, "tick": inst["tick"], "room": _room(quote, item),
              "gtt": found[0]["id"] if found else None, "plan": plan}
     ticket = secrets.token_urlsafe(24)
     with _lock:
         _tickets.clear()
         _tickets[ticket] = {"order": order, "until": time.monotonic() + TICKET_LIFE}
     old = found[0]["triggers"] if found else [None, None]
-    return {"ticket": ticket, "seconds": TICKET_LIFE, **order, "name": item["name"], "ref": price, "old_stop": old[0], "old_target": old[1]}
+    return {"ticket": ticket, "seconds": TICKET_LIFE, **order, "name": item["name"], "ref": price, "exit_note": f"If the stop is reached, the shares sell at the best price down to {order['room']:.0%} below it.", "old_stop": old[0], "old_target": old[1]}
+
+
+def _held(holdings: list[dict], positions: list[dict]) -> dict[str, int]:
+    """Delivery shares of each company that are still there to sell."""
+    out: dict[str, int] = {}
+    for h in holdings:
+        out[h["tradingsymbol"]] = out.get(h["tradingsymbol"], 0) + h["left"]
+    for p in positions:
+        if p["product"] == "CNC" and p["qty"] > 0:
+            out[p["tradingsymbol"]] = out.get(p["tradingsymbol"], 0) + p["qty"]
+    return out
+
+
+def _room(quote, item: dict) -> float:
+    """A stop turns into a sale with a lowest price. Too close to the stop, and a fast fall
+    jumps past it and nothing is sold. Too far, and in a share that may move only 5% a day
+    it lies outside the day's limits, and Zerodha refuses the sale altogether."""
+    band = (quote.upper - quote.lower) / (quote.upper + quote.lower) if quote.upper and quote.lower else 0.0
+    narrow = band < 0.075 if band else item.get("series", "EQ") not in ("EQ", "", None)
+    return NARROW_ROOM if narrow else ROOM
 
 
 def _confirm_exits(o: dict) -> dict:
@@ -261,7 +285,7 @@ def _confirm_exits(o: dict) -> dict:
         raise GuardError("POWER mode is off")
     db.log_live("exits", o)
     try:
-        trigger = kite.place_exit_gtt(o["tradingsymbol"], o["qty"], o["last"], o["stop"], tick(o["stop"] * 0.99, size=o["tick"]), o["target"], o["gtt"])
+        trigger = kite.place_exit_gtt(o["tradingsymbol"], o["qty"], o["last"], o["stop"], tick(o["stop"] * (1 - o["room"]), size=o["tick"]), o["target"], o["gtt"])
     except kite.KiteError as exc:
         db.log_live("exits_failed", {"symbol": o["symbol"], "message": str(exc)})
         raise GuardError(f"Zerodha did not change the exits: {exc}. Check them in Kite") from None
@@ -281,13 +305,14 @@ def remember(symbol: str, plan: dict | None) -> None:
 def _exit_note(o: dict) -> str:
     if o["cover"]:
         return "This buys back what you sold short. Skymoney then cancels the stop-loss order that was guarding it, so keep the app open until it has filled."
+    room = f"{o['room']:.0%}"
     if o["short"]:
-        return "Once filled, Skymoney places a stop-loss order that buys back if the price rises to your stop. You buy back at the target yourself, before 3:15 pm. Keep the app open while the position is. A short sale left open is closed by Zerodha near the end of the day, for an extra fee."
+        return f"Once filled, Skymoney places a stop-loss order that buys back if the price rises to your stop, paying up to {room} above it if it must. You buy back at the target yourself, before 3:15 pm. Keep the app open while the position is. A short sale left open is closed by Zerodha near the end of the day, for an extra fee."
     if o["side"] == "SELL":
         return ""
     if o["product"] == "MIS":
-        return "Once filled, Skymoney places a stop-loss order. You book the target yourself, and Zerodha closes intraday trades near the end of the day."
-    return "Once filled, Skymoney places a GTT that sells at the stop loss or the target, whichever comes first. Keep the app open until then."
+        return f"Once filled, Skymoney places a stop-loss order that sells down to {room} below your stop. You book the target yourself, and Zerodha closes intraday trades near the end of the day."
+    return f"Once filled, Skymoney places a GTT that sells at the stop loss or the target, whichever comes first. In a fast fall it accepts down to {room} below the stop. Keep the app open until then."
 
 
 def confirm(ticket: str) -> dict:
@@ -461,7 +486,8 @@ def _protect(waiting: list[dict], notes: list[str]) -> None:
         # Mark first: if the app dies midway we would rather miss than sell twice.
         _mark(row["order_id"], "placing")
         try:
-            limit = tick(o["stop"] * (1.01 if short else 0.99), down=not short, size=o["tick"])  # room to fill in a fast move
+            room = o.get("room", NARROW_ROOM)
+            limit = tick(o["stop"] * (1 + room if short else 1 - room), down=not short, size=o["tick"])
             if day:
                 if edge := o.get("edge"):  # Zerodha refuses prices outside the day's circuit limits
                     limit = min(limit, edge) if short else max(limit, edge)
@@ -479,6 +505,60 @@ def _protect(waiting: list[dict], notes: list[str]) -> None:
             _await(row["order_id"], o, "failed")
             db.log_live("protect_failed", {"symbol": o["symbol"], "message": str(exc)})
             notes.append(f"{o['symbol']}: {'sold short' if short else 'bought'}, but the STOP LOSS FAILED ({exc}). Place it in Kite now")
+
+
+def watch_exits() -> list[str]:
+    """Did every stop or target that was reached really sell? A GTT that has fired is used
+    up, so shares it failed to sell have no stop loss any more. Looks once after the app
+    starts, then once a minute while the market is open or an alarm is on. Only looks:
+    selling is up to the user. Returns the alarms that are new."""
+    global _looked
+    session = clock.is_session_time()
+    if time.time() - _looked < 60 or _looked and not (session or alarms or _doubts):
+        return []
+    _looked = time.time()
+    found = kite.gtts()  # before the order book, so that every sale they led to is in it
+    book = {str(o["order_id"]): o for o in kite.orders()}
+    guarded = {g["symbol"] for g in found if g["status"] == "active" and g["side"] == "SELL"}
+    spent = [g for g in found if g["side"] == "SELL" and g["symbol"] not in guarded and g["status"] in ("triggered", "disabled", "rejected", "expired")]
+    held = _held(kite.holdings(), kite.positions()) if spent else {}
+    bad, waiting = {}, {}
+    for g in spent:
+        key, name, qty = f"gtt {g['id']}", kite.plain_symbol(g["symbol"]), min(held.get(g["symbol"], 0), int(g["qty"] or 0))
+        fired = g["fired"] or {}
+        o, left = book.get(fired.get("order_id")), f"You still hold {qty} with NO STOP LOSS. Sell in Kite now, or set new exits"
+        if qty <= 0 or o and o["status"] == "COMPLETE":
+            continue
+        if g["status"] != "triggered":
+            bad[key] = f"{name}: Zerodha switched off its automatic exit ({g['status']}). {left}"
+        elif not fired:
+            waiting[key] = f"{name}: its stop loss or target was reached, but no sale has followed. {left}"
+        elif not fired["order_id"]:
+            bad[key] = f"{name}: the {fired['what']} was reached, but Zerodha REFUSED the sale. {fired['why'].rstrip('.') + '. ' if fired['why'] else ''}{left}"
+        elif o and o["status"] not in FINAL:
+            waiting[key] = f"{name}: the {fired['what']} was reached, but {_left(o)} shares are NOT SOLD. The order waits for ₹{fired['price']:,.2f} or more. Open Kite and sell at today's price"
+        else:
+            bad[key] = f"{name}: the {fired['what']} was reached, but the sale did not go through. {left}"
+    for k, o in book.items():  # the stop of a day trade waits as an ordinary limit order once it has fired
+        if o["order_type"] in STOPS and o["product"] == "MIS" and o["status"] == "OPEN" and _left(o) > 0:
+            waiting[f"stop {k}"] = f"{kite.plain_symbol(o['tradingsymbol'])}: the stop loss was reached, but {_left(o)} shares are NOT {'SOLD' if o['transaction_type'] == 'SELL' else 'BOUGHT BACK'}. Open Kite and close the position now"
+    # A sale may need a moment, so while the market is open it must still be waiting a minute later.
+    bad |= {k: text for k, text in waiting.items() if k in _doubts or not session}
+    _doubts.clear()
+    _doubts.update(waiting)
+    new = [text for k, text in bad.items() if k not in alarms and k not in _quiet]
+    alarms.clear()
+    alarms.update({k: text for k, text in bad.items() if k not in _quiet})
+    for text in new:
+        db.log_live("exit_not_filled", {"message": text})
+    return new
+
+
+def dismiss(key: str) -> None:
+    """The user has read this alarm."""
+    if key in alarms:
+        _quiet.add(key)
+        del alarms[key]
 
 
 def cancel(order_id: str) -> None:

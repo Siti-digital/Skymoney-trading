@@ -54,6 +54,8 @@ EVERY = {**STYLES, **PERIODS}
 # The exact periods that fit inside each of the four styles.
 FAMILY = {"intraday": ("1D",), "short": ("4D", "1W", "2W"), "swing": ("2W", "1M", "3M"), "positional": ("3M", "6M", "9M", "1Y", "5Y")}
 FADE = 120  # days a buy signal may lift the average. After that no edge is claimed
+MARKET = math.log(1.10) / 248  # what every share is taken to earn a day: 10% a year. Too high in a bad decade
+CALM = 15.0  # days for most of today's unusual calm or unrest to pass
 CELLS = 3_000_000  # path-days simulated at once, so five-year plans fit in memory
 
 
@@ -108,7 +110,9 @@ def levels(f: pd.DataFrame, price: float) -> dict:
 
 def _futures(f: pd.DataFrame, days: int, drift: float, seed: int, paths: int = PATHS):
     """Simulated paths: real days replayed in random 5-day blocks, so gaps, wide
-    ranges and quiet spells keep their true shape. Volatility is scaled to today's."""
+    ranges and quiet spells keep their true shape. They start as jumpy as the share is
+    today and drift back to its usual. On average a path earns the market's growth plus
+    `drift`, and nothing more, however jumpy the share is."""
     paths = min(paths, CELLS // days)
     f = f.iloc[-max(300, 2 * days):]
     prev = f["close"].shift()
@@ -117,16 +121,19 @@ def _futures(f: pd.DataFrame, days: int, drift: float, seed: int, paths: int = P
         return None
     close = r[:, 3]
     now = math.sqrt(pd.Series(close ** 2).ewm(span=30).mean().iloc[-1])
-    scale = float(np.clip(now / (close.std() or 1), 0.65, 1.5))
-    r = (r - close.mean()) * scale
+    day = np.arange(1, days + 1)
+    scale = float(np.clip(now / (close.std() or 1), 0.4, 2.5)) ** (0.3 + 0.7 * np.exp(-day / CALM))
+    r = r - close.mean()
+    # Ups and downs of the same size in logs average to a gain in rupees. That gain is
+    # an accident of the arithmetic, larger for jumpier shares, so it is taken off.
+    free = np.log(np.exp(r[:, 3][:, None] * scale).mean(axis=0))
     rng = np.random.default_rng(seed)
-    blocks = math.ceil(days / 5)
-    start = rng.integers(0, max(1, len(r) - 5), size=(paths, blocks))
+    start = rng.integers(0, len(r), size=(paths, math.ceil(days / 5)))  # every past day is equally likely
     pick = (start[:, :, None] + np.arange(5)).reshape(paths, -1)[:, :days] % len(r)
-    lift = np.minimum(np.arange(1, days + 1), FADE) * drift
-    end = np.cumsum(r[pick, 3], axis=1) + lift
-    begin = np.hstack([np.zeros((paths, 1)), end[:, :-1]]) + np.diff(lift, prepend=0)
-    return {"open": np.exp(begin + r[pick, 0]), "high": np.exp(begin + r[pick, 1]), "low": np.exp(begin + r[pick, 2]), "close": np.exp(end)}
+    step = MARKET + np.where(day <= FADE, drift, 0.0) - free
+    end = np.cumsum(r[pick, 3] * scale + step, axis=1)
+    begin = np.hstack([np.zeros((paths, 1)), end[:, :-1]]) + step
+    return {"open": np.exp(begin + r[pick, 0] * scale), "high": np.exp(begin + r[pick, 1] * scale), "low": np.exp(begin + r[pick, 2] * scale), "close": np.exp(end)}
 
 
 def _first(hit: np.ndarray, days: int) -> np.ndarray:
@@ -160,8 +167,8 @@ def _drift(edge: float) -> float:
 
 def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float, cost: float, zones: dict | None = None, paths: int = PATHS,
          sim: dict | None = None) -> dict | None:
-    """`edge` is the calibrated average return over HORIZON days for this score.
-    `sim` may hold ready-made futures at least as long as the style."""
+    """`edge` is how far shares with this score beat the average share over HORIZON days
+    (Calibration.lead). `sim` may hold ready-made futures at least as long as the style."""
     style = EVERY[style_key]
     if len(f) < 25 or price <= 0:
         return None
@@ -264,9 +271,10 @@ def make_short(f: pd.DataFrame, symbol: str, price: float, edge: float, cost: fl
         return None
     unit, close = zones["atr"], r[:, 2]
     now = math.sqrt(pd.Series(close ** 2).ewm(span=30).mean().iloc[-1])
-    scale = float(np.clip(now / (close.std() or 1), 0.65, 1.5))
-    shift = float(np.clip(0.5 * edge, -0.004, 0.004))
-    day = np.exp((r - close.mean()) * scale + shift)[np.random.default_rng(zlib.crc32(symbol.encode())).integers(0, len(r), paths)]
+    scale = float(np.clip(now / (close.std() or 1), 0.4, 2.5))
+    r = (r - close.mean()) * scale
+    shift = float(np.clip(0.5 * edge, -0.004, 0.004)) - math.log(np.exp(r[:, 2]).mean())
+    day = np.exp(r + shift)[np.random.default_rng(zlib.crc32(symbol.encode())).integers(0, len(r), paths)]
     high, low, end = day[:, 0], day[:, 1], day[:, 2]
     stops = [(price + m * unit, "volatility") for m in np.linspace(style.min_stop, style.max_stop, 4)]
     stops += [(z["price"] + 0.1 * unit, "above resistance") for z in zones["resistance"]

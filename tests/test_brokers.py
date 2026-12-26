@@ -219,7 +219,7 @@ def test_exit_is_placed_once_for_the_filled_quantity(zerodha):
     assert "stop loss and target placed" in guard.protect_filled()[0]
     assert guard.protect_filled() == []
     (name, a), = [c for c in zerodha["calls"] if c[0] == "gtt"]
-    assert a == ("ABC", 4, 100.0, 95.0, 94.05, 110.0)
+    assert a == ("ABC", 4, 100.0, 95.0, 92.15, 110.0)  # 3% of room to sell in a fast fall
 
 
 def test_failed_protection_is_shouted(zerodha, monkeypatch):

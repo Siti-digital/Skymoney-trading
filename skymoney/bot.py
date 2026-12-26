@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
-from . import brain, clock, config, db, holding, scanner
+from . import backtest, brain, clock, config, db, holding, scanner
 from .analysis import ensemble, fundamentals
 from .data import feeds, funds, indices, news, prices, universe
 from .data.prices import FIELDS, INDEX, Panel
@@ -30,7 +30,7 @@ from .data.prices import FIELDS, INDEX, Panel
 log = logging.getLogger("skymoney")
 MOST = 40  # shares watched at once
 CANDLE = 15  # minutes
-LEAVE = 35  # buy votes, in %, below which a Buy is over, as in the backtest
+LEAVE = round(100 * backtest.LEAVE)  # buy votes, in %, below which a Buy is over
 ASKS = 10  # AI questions a day
 WATCHED = 10.0  # the page counts as open for this long after it last asked
 # Usual share of a day's trading done by the end of each 15-minute candle.
@@ -181,6 +181,7 @@ def prepare(day: date, say=lambda text: None) -> None:
             continue
         g = scanner.Scan()
         g.segment, g.items, g.mine = seg, around, mine
+        g.lesson = scanner.lesson(seg, say, lambda done, total: None)
         g.panel = prices.load_panel(list(around))
         g.mine = [s for s in mine if s in g.panel.close.columns and pd.notna(g.panel.close[s].iloc[-1])]
         say("Reading accounts and news")
@@ -215,7 +216,7 @@ def look(quotes: dict, at: datetime, candle: bool, tell=lambda text, tone="good"
     stamp = at.timestamp()
     for seg, g in list(_groups.items()):
         s = scanner.Scan()
-        s.segment, s.items, s.health, s.news, s.panel = seg, g.items, g.health, g.news, unfinished(g.panel, quotes, at)
+        s.segment, s.items, s.health, s.news, s.lesson, s.panel = seg, g.items, g.health, g.news, g.lesson, unfinished(g.panel, quotes, at)
         scanner._signals(s, "etf" if seg == "etf" else "equity")
         navs = funds.nav_by_isin() if candle and seg == "etf" else {}
         for symbol in g.mine:

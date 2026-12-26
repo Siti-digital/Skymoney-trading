@@ -55,7 +55,9 @@ def _weight(t: float) -> float:
     return float(np.clip(1 + t / 2, 0, 2))
 
 
-def build(p: Panel) -> Signals:
+def build(p: Panel, record: dict[str, float] | None = None) -> Signals:
+    """`record` holds each strategy's track record from a larger group. Without it, they
+    are judged on this table alone."""
     scores = compute(p)
     fwd = forward_return(p)
     trend = trendiness(p)
@@ -63,12 +65,16 @@ def build(p: Panel) -> Signals:
     weights, tstat, tilt = {}, {}, {}
     bull = bear = total = None
     for s in LIBRARY:
-        ic = _daily_ic(scores[s.key], fwd).to_numpy()
-        w = np.ones(n)
-        for start in range(0, n, REFIT):
-            w[start:start + REFIT] = _weight(_track_record(ic, start))
-        tstat[s.key] = _track_record(ic, n)
-        w[-1] = _weight(tstat[s.key])  # today may use everything known today
+        if record:
+            tstat[s.key] = record.get(s.key, 0.0)
+            w = np.full(n, _weight(tstat[s.key]))
+        else:
+            ic = _daily_ic(scores[s.key], fwd).to_numpy()
+            w = np.ones(n)
+            for start in range(0, n, REFIT):
+                w[start:start + REFIT] = _weight(_track_record(ic, start))
+            tstat[s.key] = _track_record(ic, n)
+            w[-1] = _weight(tstat[s.key])  # today may use everything known today
         weights[s.key] = w
         t = {"trend": 0.5 + trend, "reversion": 1.5 - trend}.get(s.family)
         tilt[s.key] = t if t is not None else pd.DataFrame(1.0, p.close.index, p.close.columns)
@@ -90,9 +96,18 @@ class Calibration:
     base: float
     samples: int
 
+    def pack(self) -> dict:
+        return {"edges": self.edges.tolist(), "hit": self.hit.tolist(), "mean": self.mean.tolist(), "base": self.base, "samples": self.samples}
+
+    @classmethod
+    def unpack(cls, x: dict) -> Calibration:
+        return cls(np.array(x["edges"]), np.array(x["hit"]), np.array(x["mean"]), x["base"], x["samples"])
+
     def lookup(self, x: float) -> dict:
+        """`lead` is how far shares with this score beat the average one. Costs and the
+        market's own rise are the same for all of them, so neither is in it."""
         i = int(np.searchsorted(self.edges, x))
-        return {"hit": float(self.hit[i]), "mean": float(self.mean[i]), "base": self.base, "samples": self.samples}
+        return {"hit": float(self.hit[i]), "mean": float(self.mean[i]), "lead": float(self.mean[i] - self.mean.mean()), "base": self.base, "samples": self.samples}
 
 
 def calibrate(p: Panel, sig: Signals, cost: float, bins=8, upto: int | None = None) -> Calibration:
@@ -123,12 +138,17 @@ def calibrate(p: Panel, sig: Signals, cost: float, bins=8, upto: int | None = No
     return Calibration(edges, np.array(hit), np.array(mean), base_hit, len(x))
 
 
+def buy_share(bull, bear):
+    """The buy side's share of the votes that took a side, for one share or a whole
+    table. The small constant stops one lone vote reading as 100%."""
+    return (bull + 0.04) / (bull + bear + 0.08)
+
+
 def split_votes(bull: float, bear: float) -> tuple[int, int]:
-    """Buy against sell for a stock you do not own: each side's share of the votes
-    that took a side. The small constant stops one lone vote reading as 100%."""
+    """Buy against sell, in whole percent, for a stock you do not own."""
     if math.isnan(bull) or math.isnan(bear):
         return 50, 50
-    buy = round(100 * (bull + 0.04) / (bull + bear + 0.08))
+    buy = round(100 * buy_share(bull, bear))
     return buy, 100 - buy
 
 

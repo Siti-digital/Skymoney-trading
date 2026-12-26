@@ -14,7 +14,7 @@ from collections import deque
 from datetime import datetime
 from urllib.parse import quote as urlquote
 
-from . import __version__, bot, brain, clock, config, db, holding, momentum, movers, scanner, vault
+from . import __version__, bot, brain, clock, config, db, holding, momentum, movers, scanner, scorecard, vault
 from .analysis import plan
 from .analysis.strategies import LIBRARY
 from .broker import costs, guard, kite, login, paper
@@ -232,6 +232,8 @@ class Api:
             if kite.connected():
                 for text in guard.protect_filled():
                     self._notify(text, "bad" if any(x in text for x in ("FAILED", "NO STOP LOSS", "heck in Kite", "Place it in Kite")) else "good")
+                for text in guard.watch_exits():
+                    self._notify(text, "bad")
 
         def pretend():
             nonlocal caught_up
@@ -270,6 +272,7 @@ class Api:
         threading.Thread(target=self._warm, daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
         threading.Thread(target=movers.loop, args=(self._stop,), daemon=True).start()
+        threading.Thread(target=scorecard.loop, args=(self._stop, self._notify), daemon=True).start()
         bot.start(self._stop, self._notify, self._owned)
 
     def _warm(self) -> None:
@@ -310,7 +313,7 @@ class Api:
         with self._lock:
             fresh = [n for n in self._notices if n["id"] > int(since)]
         out = {"power": guard.power_on(), "halted": guard.halted(), **_market(found.get("^NSEI")), "feed": feed.name, "feed_short": feed.short, "feed_note": feeds.standby(),
-               "tick_at": tick, "tick_age": time.time() - tick if tick else None, "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh,
+               "tick_at": tick, "tick_age": time.time() - tick if tick else None, "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh, "alarms": list(guard.alarms.items()), "score": dict(scorecard.board),
                "scan_at": scanner.current.at, "momentum_at": momentum.changed, "backtest_at": scanner.last_backtest.get("at", 0), "review_at": scanner.last_review.get("at", 0), "movers_at": movers.board["at"], "connections": self._connections(),
                "lists_at": self._lists_at, "fetch_at": scanner.last_fetch.get("at", 0), "indices": [
                    {"label": label, "price": v[0] if v else None, "day": v[1] if v else None} for label, v in top]}
@@ -611,6 +614,12 @@ class Api:
             raise ValueError("Type RESET to clear the TEST account")
         paper.reset()
 
+    # ---------- the scorecard, which only keeps score ----------
+
+    @call
+    def scorecard(self):
+        return scorecard.view()
+
     # ---------- momentum, virtual money only ----------
 
     def _group(self, x) -> str:
@@ -653,11 +662,11 @@ class Api:
 
     @call
     def bot_add(self, what):
-        """`what` is a list of symbols, "mine" for the portfolio or "buys" for the newest analysis."""
+        """`what` is a list of symbols, "mine" for the portfolio or "buys" for the strongest of the newest analysis."""
         if what == "mine":
             names = [s for s in self._owned() if scanner._home(s)]
         elif what == "buys":
-            names = [r["symbol"] for r in scanner.current.rows if r["action"] == "BUY" and r["kind"] in ("equity", "etf")]
+            names = [r["symbol"] for r in scanner.current.rows if r.get("top") and r["kind"] in ("equity", "etf")]
         elif isinstance(what, list) and 0 < len(what) <= bot.MOST:
             names = [self._item(s)["symbol"] for s in what]
         else:
@@ -699,6 +708,10 @@ class Api:
         out = guard.confirm(str(ticket))
         self._live_at = 0
         return out
+
+    @call
+    def dismiss_alarm(self, key):
+        guard.dismiss(str(key))
 
     @call
     def cancel_live(self, order_id):

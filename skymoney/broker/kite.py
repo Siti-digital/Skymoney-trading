@@ -164,8 +164,17 @@ def orders() -> list[dict]:
 
 
 def gtts() -> list[dict]:
-    return [{"id": g["id"], "status": g["status"], "type": g["type"], "symbol": g["condition"]["tradingsymbol"], "triggers": g["condition"]["trigger_values"],
-             "qty": (g.get("orders") or [{}])[0].get("quantity")} for g in _call("GET", "/gtt/triggers") or []]
+    """Stop and target orders, also those of the last few days that have fired. `fired` is what Zerodha did then."""
+    out = []
+    for g in _call("GET", "/gtt/triggers") or []:
+        legs = g.get("orders") or [{}]
+        out.append({"id": g["id"], "status": g["status"], "type": g["type"], "symbol": g["condition"]["tradingsymbol"], "triggers": g["condition"]["trigger_values"],
+                    "qty": legs[0].get("quantity"), "side": legs[0].get("transaction_type"), "updated": g.get("updated_at"), "fired": None})
+        for n, leg in enumerate(legs):
+            if leg.get("result"):
+                got = leg["result"].get("order_result") or {}
+                out[-1]["fired"] = {"what": "target" if n else "stop loss", "price": leg.get("price"), "order_id": str(got.get("order_id") or ""), "why": str(got.get("rejection_reason") or "")[:200]}
+    return out
 
 
 # ---------- instruments and prices ----------

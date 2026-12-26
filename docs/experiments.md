@@ -403,3 +403,88 @@ B2 did better in 2026. It is not used, because picking it now would mean choosin
 A few big winners pay for many small losses, and together they come to about nothing. The Live bot page says so.
 
 **Checks.** The replay's nightly version was compared with the app's own backtest on the same shares, which gave -4.2% and 1.9%. The votes in the replay were compared with full runs of the engine, and were within 0.15 points.
+
+## 8. A full check of the maths, with fifteen quant books (27 December 2026)
+
+**Question.** Are there mistakes in the maths of the engine, and would other methods from the books earn more?
+
+**Mistakes found, by arithmetic alone.**
+
+| Where | Mistake |
+|---|---|
+| Simulated futures | A jumpy share got a free profit that grew with its jumpiness. Costs were taken about seven times on a 6 month plan. Past days were not equally likely to be drawn. Today's nervousness was assumed to last for the whole plan |
+| Live scan | The votes learned only from today's list, which is mostly past winners |
+| Company health | A shrinking profit could score higher than a growing one, and a loss could remove a penalty. Missing interest counted as perfect |
+| Real stop orders | The lowest selling price was 1% below the stop, so a fast fall could jump past it with nothing sold |
+| Chance it is skill | It allowed for 21 tries. About 200 were made |
+
+**Method.** The app's own backtest code, the companies of the time, 2008 to 2017 to choose and 2018 to 2026 to judge. Every rule and pass mark was written down before its results were seen. Each version was judged on the average of six settings (60, 65 and 70% bars, with 10 and 15 places), not on its best one. A version passes when its Sharpe beats the old engine in at least two of three groups in both periods, and its worst fall is not more than 5 points deeper.
+
+2018 to 2026 had been looked at in earlier tests, so it is not perfectly fresh.
+
+**Ideas that failed, and were not built.**
+
+- Monthly top 20 by four long-term scores, alone, with a trend rule, and with less money in nervous markets
+- Machine learning, two kinds. Neither ranked shares better than a plain average of four scores
+- Leaving out the five weakest strategies, or keeping only the six long-trend ones
+- Letting the four scores decide which Buy comes first
+- No selling when votes fall below 35%. This was worse in both periods, so that exit stays
+- Skipping shares that move like those already held. No effect
+- No new purchases while the NIFTY 50 is below its 200-day average. It passed at 200 days, but not at 150 and 250
+
+**What passed.** The repaired futures, together with normal market growth of 10% a year for every share. The app as finally built was then run again:
+
+| | Large | Mid | Small |
+|---|---|---|---|
+| 2008 to 2017, old engine | 9.6% / 0.26 / -24% | 13.5% / 0.54 / -32% | 19.1% / 1.03 / -29% |
+| 2008 to 2017, **as built** | 9.0% / 0.23 / -29% | 14.8% / 0.64 / -30% | 22.4% / 1.23 / -32% |
+| 2018 to 2026, old engine | 8.6% / 0.20 / -23% | 11.0% / 0.34 / -25% | 17.0% / 0.75 / -23% |
+| 2018 to 2026, **as built** | 7.9% / 0.14 / -26% | 12.7% / 0.47 / -22% | 17.7% / 0.80 / -27% |
+| 2018 to 2026, as built, double slippage | 7.4% | 11.3% | 14.7% |
+
+Each cell is return a year / Sharpe / worst fall, before income tax.
+
+**After income tax.** One setting (65%, 10 places), so the first column differs a little from the table above. Tax is 20.8% on shares held up to a year, paid every March, with losses carried forward.
+
+| | Before tax | After tax | After tax, idle cash earning 6% |
+|---|---|---|---|
+| Large, 2008 to 2017 | 9.5% | 7.6% | 9.0% |
+| Large, 2018 to 2026 | 8.6% | 6.9% | 7.5% |
+| Mid, 2008 to 2017 | 13.7% | 11.0% | 12.7% |
+| Mid, 2018 to 2026 | 12.0% | 9.6% | 11.0% |
+| Small, 2008 to 2017 | 18.5% | 14.9% | 16.8% |
+| Small, 2018 to 2026 | 15.3% | 12.3% | 14.1% |
+
+A NIFTY 50 fund made about 11.7% a year from 2018 to 2026, and about 10.7% after tax when sold once at the end.
+
+**Are the chances on the screen true now?** Test 4 again, with the repaired futures: 88,499 plans from 2018 to 2026, for large caps, mid caps and a sample of small caps.
+
+| Hold | Target first: promised | Really | Stop first: promised | Really | Average result: promised | Really |
+|---|---|---|---|---|---|---|
+| 4 days | 23.3% | 24.3% | 31.6% | 36.0% | -0.4% | -0.4% |
+| 1 week | 24.8% | 26.3% | 33.6% | 37.0% | -0.3% | -0.3% |
+| 2 weeks | 28.5% | 28.8% | 41.3% | 42.9% | -0.3% | -0.3% |
+| 1 month | 32.2% | 31.6% | 46.9% | 49.1% | -0.1% | -0.2% |
+| 3 months | 35.2% | 34.0% | 49.2% | 48.7% | 0.7% | 0.9% |
+| 6 months | 36.6% | 36.3% | 49.5% | 48.3% | 1.9% | 2.3% |
+| 9 months | 36.7% | 37.8% | 48.7% | 47.5% | 3.2% | 4.3% |
+| 1 year | 36.3% | 37.7% | 48.2% | 47.2% | 4.5% | 5.9% |
+
+The target chance is within 1.5 points for every holding time. Before the repair it was up to 6 points out. One weak spot is left: promises below 10% came true 15 times in 100. For periods of a week or less, the stop is hit 3 to 4 points more often than promised.
+
+**Learning from the companies of the time.** With today's list only, the engine believed its strongest votes led the average share by 0.15 to 0.49% over 10 days. With the companies that were really in the group, the lead is 0.35 to 0.77%, but the average share itself did worse. For small caps the votes change by 9 points on average, for large and mid caps by 2 to 3.
+
+**Company health.** On 371 saved companies, 48 scores change and 6 verdicts change. None goes up.
+
+**How far the account fell.** The scorecard's limits come from here. Over the six settings and 19 years, the account was more than 20% below its best on 6 to 9 days in 100, in 3 to 5 separate spells. It was more than 30% below on about 1 day in 100.
+
+**How many tries.** Tests 1 to 7 and the rounds of this one add up to roughly 150 to 200 versions of the rules. The app now uses 200. With 21 tries, luck alone was expected to give a best result 1.9 spreads above average. With 200 it is 2.8.
+
+**How far to trust it.**
+
+- The gain over the old engine is about 0.9 points a year, and luck alone could explain it. The repairs were made because the old maths was wrong, not because they earn more.
+- Large caps got slightly worse. After tax, large caps stay well behind a NIFTY 50 fund.
+- Market growth of 10% a year is an assumption. In a bad ten years it is too high, and the promises will be too.
+- No more versions will be tried on these years. They have been used too often to prove anything new. The live scorecard is the next real test.
+
+**Lesson.** The promises are now honest, and that is the main gain. More clever rules did not earn more.

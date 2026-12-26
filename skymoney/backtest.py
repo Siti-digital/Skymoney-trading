@@ -17,13 +17,15 @@ import numpy as np
 import pandas as pd
 
 from .analysis import plan
-from .analysis.ensemble import REFIT, Signals, calibrate
+from .analysis.ensemble import REFIT, Signals, buy_share, calibrate
 from .analysis.strategies import BY_KEY, LIBRARY, atr
-from .broker.costs import charges, round_trip
+from .broker.costs import CASH_RATE, CASH_TAX, charges, income_tax, round_trip
 from .data.prices import Panel
 
 WARMUP = 260
+LEAVE = 0.35  # a holding is sold when the buy share of its votes falls below this
 HISTORY = 330  # days of prices the live plan looks at
+TRIES = 200  # rule variations tried while building the engine, by the diary's own count (docs/experiments.md, test 8)
 N = NormalDist()
 
 
@@ -71,7 +73,7 @@ class Planner:
             self.edges[quarter] = calibrate(self.p, self.sig, self.cost, upto=quarter)
         f = self.frames[j]
         f = f.iloc[:f.index.searchsorted(self.p.close.index[t])].iloc[-self.history:]
-        edge = self.edges[quarter].lookup(float(self.composite[t - 1, j]))["mean"]
+        edge = self.edges[quarter].lookup(float(self.composite[t - 1, j]))["lead"]
         made = plan.make(f, symbol, float(self.close[t - 1, j]), self.style, edge, self.cost, paths=self.paths)
         # The live screen says WATCH, not BUY, when costs eat the expected gain.
         return (made["stop"], made["target"], made["max_days"]) if made and made["ev_pct"] > 0 else None
@@ -87,7 +89,7 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
     slip, n = rules.slippage_bps / 1e4, len(dates)
     start = first_day(n)
     cash, open_, trades = rules.capital, {}, []
-    curve = np.empty(n - start)
+    curve, idle = np.empty(n - start), np.empty(n - start)
     invested = costs = 0.0
     paid = p.dividend.to_numpy() if p.dividend is not None else np.zeros(c.shape)
     member = p.member.to_numpy() if p.member is not None else np.ones(c.shape, bool)
@@ -156,16 +158,16 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
                 x["mark"] = c[t, j]
                 if t - x["day"] >= x["max_days"]:
                     x["leave"] = "Time limit"
-                elif score[t, j] < 0.35:
+                elif score[t, j] < LEAVE:
                     x["leave"] = "Signal turned"
         held = sum(x["qty"] * x["mark"] for x in open_.values())
-        curve[t - start] = cash + held
+        curve[t - start], idle[t - start] = cash + held, cash / (cash + held)
         invested += held / curve[t - start]
     for j in list(open_):
         close(j, open_[j]["mark"] * (1 - slip), n - 1, "End of test")
     curve[-1] = cash
 
-    return {"stats": stats(curve, trades, rules.capital, dates[start:]), "trades": trades, "invested": round(100 * invested / len(curve)), "values": curve, "costs": costs}
+    return {"stats": stats(curve, trades, rules.capital, dates[start:]), "trades": trades, "invested": round(100 * invested / len(curve)), "values": curve, "idle": idle, "costs": costs}
 
 
 def hold(p: Panel, choose, every: int, rules: Rules) -> np.ndarray:
@@ -260,7 +262,7 @@ def confidence(r: np.ndarray, tries: int, spread: float) -> float:
 
 
 def combined_conviction(sig: Signals) -> pd.DataFrame:
-    return (sig.bull + 0.04) / (sig.bull + sig.bear + 0.08)
+    return buy_share(sig.bull, sig.bear)
 
 
 def replay(p: Panel, sig: Signals, rules: Rules, progress=None, fund: pd.Series | None = None) -> dict:
@@ -280,6 +282,24 @@ def replay(p: Panel, sig: Signals, rules: Rules, progress=None, fund: pd.Series 
         if progress:
             progress(i + 1, len(LIBRARY))
     return out
+
+
+def after_tax(days: pd.DatetimeIndex, values: np.ndarray, gains: list[tuple[str, float, int]], idle: np.ndarray | None = None) -> np.ndarray:
+    """The account when each financial year's tax is paid out of it on 31 March. `gains`
+    holds (day sold, profit, days held) in rupees of the untaxed account. With `idle`, the
+    share of the account in cash each day also earns what a liquid fund leaves after tax."""
+    year = np.where(days.month >= 4, days.year, days.year - 1)
+    sold: dict[int, list[float]] = {}
+    for day, profit, held in gains:
+        d = pd.Timestamp(day)
+        sold.setdefault(d.year if d.month >= 4 else d.year - 1, [0.0, 0.0])[held > 250] += profit
+    left, owed = np.ones(len(days)), (0.0, 0.0)
+    for y in np.unique(year):
+        last = int(np.flatnonzero(year == y)[-1])
+        tax, owed = income_tax(*sold.get(int(y), (0.0, 0.0)), owed)
+        left[last:] *= max(0.0, 1 - tax / values[last])
+    earned = 1.0 if idle is None else np.cumprod(1 + idle * CASH_RATE * (1 - CASH_TAX) / 248)
+    return values * left * earned
 
 
 def _chain(curves: list[np.ndarray], capital: float) -> np.ndarray:
@@ -304,15 +324,23 @@ def report(parts: list[dict], rules: Rules, index_fund: bool = False) -> dict:
             "index_stats": stats(nifty, [], cap, days), "basket_stats": stats(held, [], cap, days), "momentum_stats": stats(simple, [], cap, days), "index_fund": index_fund,
             "invested": round(sum(x["engine"]["invested"] * len(x["days"]) for x in parts) / len(days)),
             "years": by_year(days, {"engine": values, "held": held, "momentum": simple, "nifty": nifty}, cap)}
+    scale = np.cumprod([1.0, *(x["engine"]["values"][-1] / cap for x in parts[:-1])])  # each stretch began with the same capital again
+    gains = [(t["closed"], t["pnl"] * k, t["days"]) for x, k in zip(parts, scale) for t in x["engine"]["trades"]]
+    idle = np.concatenate([x["engine"]["idle"] for x in parts])
+    held_for = len(days)  # the fund is bought once and sold on the last day
+    grown = lambda v: round(100 * float((max(v[-1], 1) / cap) ** (1 / main["stats"]["years"]) - 1), 1)  # noqa: E731
+    main["after_tax"] = {"engine": grown(after_tax(days, values, gains)), "with_cash": grown(after_tax(days, values, gains, idle)),
+                         "index": grown(after_tax(days, nifty, [(days[-1].date().isoformat(), nifty[-1] - cap, held_for)]))}
     main["cost_pct"] = round(sum(100 * x["engine"]["costs"] / float(np.mean(x["engine"]["values"])) for x in parts) / main["stats"]["years"], 1)
     every = max(1, len(days) // 1500)  # a long test does not need every day drawn
     pick = sorted({*range(0, len(days), every), len(days) - 1})
     main["curve"] = [[days[i].date().isoformat(), round(float(values[i])), round(float(nifty[i])), round(float(held[i]))] for i in pick]
     results = {s.key: stats(join(lambda x, k=s.key: x["alone"][k]["values"]), traded(lambda x, k=s.key: x["alone"][k]), cap, days) for s in LIBRARY}
-    spread, tries = float(np.std([x["sharpe"] / math.sqrt(252) for x in results.values()])), len(LIBRARY) + 1
-    main["lab"] = sorted(({"key": k, "label": BY_KEY[k].label, "family": BY_KEY[k].family, "confidence": round(100 * confidence(x.pop("_r"), tries, spread)), **x}
+    spread = float(np.std([x["sharpe"] / math.sqrt(252) for x in results.values()]))
+    main["lab"] = sorted(({"key": k, "label": BY_KEY[k].label, "family": BY_KEY[k].family, "confidence": round(100 * confidence(x.pop("_r"), TRIES, spread)), **x}
                           for k, x in results.items()), key=lambda r: -r["sharpe"])
-    main["stats"]["confidence"] = round(100 * confidence(main["stats"].pop("_r"), tries, spread))
+    main["stats"]["confidence"] = round(100 * confidence(main["stats"].pop("_r"), TRIES, spread))
+    main["tries"] = TRIES
     for k in ("index_stats", "basket_stats", "momentum_stats", "stress_stats"):
         main[k].pop("_r")
     main["trades"] = trades[::-1][:200]

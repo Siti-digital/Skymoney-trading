@@ -1,7 +1,7 @@
 """What a trade really costs at Zerodha: every tax and fee, both sides.
 
-Rates from zerodha.com/charges, read 23 December 2026. Income tax on profits
-is not included.
+Rates from zerodha.com/charges, read 23 December 2026. Income tax on profits is not
+in `charges`: `income_tax` works it out once a year, the way the tax return does.
 """
 
 from __future__ import annotations
@@ -9,6 +9,20 @@ from __future__ import annotations
 RATES_AS_OF = "2026-12-23"
 TXN, SEBI, GST = 0.0000307, 10 / 1e7, 0.18
 DP_CHARGE = 15.34
+# Tax on profits from listed shares: 20% when held up to a year, 12.5% beyond, each plus
+# 4% cess. The first Rs 1.25 lakh a year of long-term profit is free. Surcharge is left out.
+SHORT_TAX, LONG_TAX, FREE_LONG = 0.20 * 1.04, 0.125 * 1.04, 125_000.0
+CASH_RATE, CASH_TAX = 0.06, 0.30 * 1.04  # idle money in a liquid fund, taxed as income in the top slab
+
+
+def income_tax(short: float, long: float, owed: tuple[float, float] = (0.0, 0.0)) -> tuple[float, tuple[float, float]]:
+    """(tax for one financial year, losses carried into the next). A short-term loss may
+    also be set against long-term profit, but not the other way round."""
+    short, long = short + owed[0], long + owed[1]
+    if short < 0 < long:
+        used = min(-short, long)
+        short, long = short + used, long - used
+    return SHORT_TAX * max(short, 0.0) + LONG_TAX * max(long - FREE_LONG, 0.0), (min(short, 0.0), min(long, 0.0))
 
 
 def charges(kind: str, side: str, product: str, value: float) -> float:
