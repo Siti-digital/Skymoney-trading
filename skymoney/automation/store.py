@@ -19,6 +19,7 @@ from .. import db
 log = logging.getLogger("skymoney")
 SEALED = ("symbol", "side", "qty", "entry_low", "entry_high", "stop", "target", "period")
 OPEN = ("waiting", "approved")  # not sent yet
+WITHDRAWN = "withdrawn"  # taken back because the mood of the engine changed. It may be suggested again
 BUSY = ("sending", "sent", "unsure")  # on its way, or somewhere at the broker
 changed = 0.0  # moves whenever something here does, so that the screen knows when to look
 
@@ -94,6 +95,8 @@ def runs(count: int = 40) -> list[dict]:
 
 def seal(p: dict) -> str:
     parts = {"id": p["id"], "version": p["version"], "session": p["session"], "mode": p["mode"], "expires": round(p["expires"], 3), **{k: p["body"].get(k) for k in SEALED}}
+    if p["body"].get("product"):  # a same-day trade. Trades sealed before there were any stay valid
+        parts["product"] = p["body"]["product"]
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -123,9 +126,9 @@ def propose(session: str, mode: str, body: dict, expires: float) -> tuple[str, s
     now = time.time()
     with db.tx() as c:
         old = _open(db.one("SELECT * FROM auto_plans WHERE session=? AND mode=? AND symbol=? AND side=?", (session, mode, body["symbol"], body["side"])))
-        if old and old["status"] not in OPEN:
+        if old and old["status"] not in (*OPEN, WITHDRAWN):
             return old["id"], "kept"
-        if old and all(old["body"].get(k) == body.get(k) for k in SEALED):
+        if old and old["status"] in OPEN and all(old["body"].get(k) == body.get(k) for k in (*SEALED, "product")):
             return old["id"], "same"
         p = {"id": old["id"] if old else secrets.token_hex(8), "version": old["version"] + 1 if old else 1, "session": session, "mode": mode, "expires": expires, "body": body}
         values = (p["id"], session, mode, body["symbol"], body["side"], p["version"], "waiting", now, expires, json.dumps(body), seal(p))
@@ -182,7 +185,7 @@ def claim(plan_id: str, tag: str = "") -> dict | None:
 def mark(plan_id: str, status: str, text: str = "", **columns) -> None:
     """Move a trade on. `columns` may set order_id, tag, filled and fill."""
     allowed = {k: v for k, v in columns.items() if k in ("order_id", "tag", "filled", "fill")}
-    finished = status in ("done", "skipped", "failed", "expired")
+    finished = status in ("done", "closed", "skipped", "failed", "expired", WITHDRAWN)
     with db.tx() as c:
         extra = "".join(f", {k}=?" for k in allowed)
         c.execute(f"UPDATE auto_plans SET status=?, note=?, done=?{extra} WHERE id=?", (status, text[:500], time.time() if finished else None, *allowed.values(), plan_id))  # noqa: S608  # nosec B608 - names from the fixed list above

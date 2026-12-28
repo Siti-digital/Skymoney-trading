@@ -18,7 +18,7 @@ def sectors() -> dict[str, str]:
 
 
 def read(mode: str, lookup) -> dict:
-    """{cash, total, held, waiting}. `held` are delivery shares, `waiting` the symbols with an open order.
+    """{cash, total, held, waiting, day}. `held` are delivery shares, `waiting` the symbols with an open order, `day` those in a same-day trade.
     Raises when Zerodha cannot be asked: an account that is not known is never guessed."""
     return _test(lookup) if mode == "test" else _real(lookup)
 
@@ -28,7 +28,7 @@ def _test(lookup) -> dict:
     held = [{**{k: p[k] for k in ("symbol", "name", "kind", "product", "qty", "avg", "stop", "target", "plan", "price")}, "sellable": p["qty"], "sector": tags.get(p["symbol"], "")}
             for p in a["positions"] if p["qty"] > 0 and p["product"] == "CNC"]
     waiting = [r["symbol"] for r in db.rows("SELECT DISTINCT symbol FROM orders WHERE status='PENDING'")]
-    return {"cash": a["available"], "total": a["total"], "held": held, "waiting": waiting}
+    return {"cash": a["available"], "total": a["total"], "held": held, "waiting": waiting, "day": [p["symbol"] for p in a["positions"] if p["product"] == "MIS"]}
 
 
 def _real(lookup) -> dict:
@@ -47,4 +47,4 @@ def _real(lookup) -> dict:
         held[s] = {"symbol": s, "name": item.get("name", s), "kind": item.get("kind", ""), "product": "CNC", "qty": h["qty"], "avg": h["avg"] or h["price"], "stop": stop, "target": target,
                    "plan": holding.describe(kept["body"], kept["at"]) if kept else None, "price": h["price"], "sellable": h.get("sellable", h["qty"]), "sector": tags.get(s, "")}
     waiting = sorted({kite.plain_symbol(o["tradingsymbol"]) for o in book if o["status"] not in guard.FINAL})
-    return {"cash": cash, "total": cash + sum(h["price"] * h["qty"] for h in held.values()), "held": list(held.values()), "waiting": waiting}
+    return {"cash": cash, "total": cash + sum(h["price"] * h["qty"] for h in held.values()), "held": list(held.values()), "waiting": waiting, "day": sorted(kite.plain_symbol(s) for s, n in kite.intraday().items() if n)}

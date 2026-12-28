@@ -8,9 +8,22 @@ Personal use only. It is a decision aid, not investment advice, and it can lose 
 
 | System | How |
 |---|---|
-| Windows | Run `dist\Skymoney.exe` |
-| Linux (x86-64) | `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads about 300 MB once. If system libraries are missing, it prints the one `apt` command to run. Add `--add-to-menu` for a menu entry. |
-| From source | `D:/ai-env/Scripts/python.exe -m skymoney` |
+| Windows 10 or 11 | [Download Skymoney.exe](https://github.com/Siti-digital/Skymoney-trading/raw/main/dist/Skymoney.exe) (about 70 MB) and run it. Nothing to install |
+| Linux (x86-64) | [Download Skymoney-linux.sh](https://github.com/Siti-digital/Skymoney-trading/raw/main/dist/Skymoney-linux.sh), then `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads about 300 MB once. If system libraries are missing, it prints the one `apt` command to run. Add `--add-to-menu` for a menu entry. **This file is from 23 December 2026 and is older than the Windows app**: it has no moods, live bot or automation yet. |
+| From source | Python 3.12, `pip install -r requirements.txt`, then `python -m skymoney` |
+
+Windows may say "Windows protected your PC", because the file is not signed. If you trust this page, choose **More info**, then **Run anyway**. To check that your download is the file from here, run `Get-FileHash Skymoney.exe` in PowerShell and compare:
+
+```
+85AADF5462BF81CBFE3D9109E13D1F4956871B71B23C6C6AF529DD2F908561B3
+```
+
+### If you are testing it for the first time
+
+- Stay in **TEST**, which uses pretend money and is on at every start. Orders fill only while the market is open, 9:15 am to 3:30 pm on trading days.
+- It works without any account, with prices that are 15 minutes late. A free Upstox token in Settings makes them live.
+- Your settings, keys and TEST account stay on your own computer. Nobody else's are in the download.
+- Found something wrong? [Open an issue](https://github.com/Siti-digital/Skymoney-trading/issues) with what you did, what you expected and a screenshot. Anyone can read issues, so leave out API keys and your account details.
 
 For AI reviews, start Ollama from Settings and pick a model (default `qwen3.5:4b`), or save an API key for Claude, GPT, Gemini, Grok, DeepSeek or OpenRouter. Everything else works without it. A cloud AI is sent public facts about the company you ask about, never your holdings or balance, and its maker bills you for each answer.
 
@@ -101,12 +114,30 @@ The "hits target first" chances were checked on 88,499 plans from 2018 to 2026. 
 
 ## Screens worth knowing
 
+- **Mood**, the first choice in Settings. **Longterm** is the default: the strategies read daily candles, for holds of months. In **Intraday** they read 15-minute candles and vote on the next trading day only. The whole engine follows it: Analyse, Top performers, the Automation, the Live bot, the Scorecard and the Backtest. [What changes in each](#the-two-moods) is below. Company accounts, fair value and news stay the same. On a share's page, pick any other holding time and press **Analyse for ...**: the strategies then run again on the candles that suit it (30-minute for 5 days, hourly for 2 weeks and 1 month, half-day for 3 months, daily for 6 months and longer). In Intraday mood, longer times ask first. These shorter votes describe the moment. In [a check](docs/experiments.md) they did not predict what came next.
 - **Top performers** lists the biggest risers and fallers of today and of the trading day before. **Analyse these** runs the engine on just those shares. The refresh time is set on that page, from 1 second to 1 hour, 5 minutes by default. It shows what has moved already, not what will.
 - **Charts** open for every instrument, from one day to ten years. Your entry, target, stop loss and waiting orders are drawn on them, and the last candle moves with live prices.
 - **Order book**, on the page of a share or ETF, shows the gap between buyers and sellers, how that compares with its usual size, the five best prices on each side and what your quantity would cost now. It needs live prices. It is **information only**; the automation uses it to wait for a better moment. [How it works](docs/market-microstructure.md).
 - **Fair value**, on the page of an analysed company, compares the price with a rough worth: the cash owners could take out in future, and what the market pays for similar companies. It says Undervalued, Fairly valued, Overvalued or Cannot say, and how fast profit must grow to deserve the price. It is **information only**: no verdict, vote, plan or order uses it, and in [a rough check over 2026](docs/experiments.md) it did not predict returns. The AI may explain it, and an explanation with a figure that was not given to it is dropped.
-- **Portfolio** shows the holding period behind each position, the one the engine advised, and the days gone and left. **Reanalyze** checks today whether waiting still pays, and can set a new period with its own stop and target. It says Sell when buy votes are below 35%, as the backtest does.
-- **Scorecard** writes down what the engine promised for the strongest Buys of every large, mid and small cap analysis, and follows each one on real prices to its end, bought or not. After 30 finished promises it compares the promised average with the real one. It says **Pause** when the gap is too wide for bad luck, or when an account falls 30% below its best, which happened on about 1 day in 100 in the tests. It gives advice only: it never blocks or places an order.
+- **Portfolio** shows the holding period behind each position, the one the engine advised, and the days gone and left. **Reanalyze** checks today whether waiting still pays, and can set a new period with its own stop and target. It says Sell when buy votes are below 35%, as the backtest does. A holding planned for 3 months or less is judged on the candles of its own holding time.
+- **Scorecard** writes down what the engine promised for the strongest Buys of every large, mid and small cap analysis, and follows each one on real prices to its end, bought or not. A promise is judged only when its whole planned time is over, because stop losses are hit sooner than targets. After 30 of those it compares the promised average with the real one, leaves out what the market itself did, and counts promises made around the same days as partly one event. Each mood has its own scorecard. It says **Pause** when the gap is too wide for bad luck, or when an account falls 30% below its best, which happened on about 1 day in 100 in the tests. It gives advice only: it never blocks or places an order.
+
+## The two moods
+
+| | Longterm | Intraday |
+|---|---|---|
+| Strategies read | Daily candles | 15-minute candles, with volume and moves compared to what is usual at that time of day |
+| A trade lasts | Up to 6 months, or as set | One day, sold by 3:15 pm at the latest |
+| Automation | Buys for months | Buys in the morning until 2:00 pm, sells at the stop, the target or 3:10 pm |
+| Live bot | Votes every minute, a Buy lasts months | Votes when a 15-minute candle closes, no new Buy after 2:30 pm, every Buy ends by 3:15 pm. Needs Upstox |
+| Scorecard | Follows each promise for months | Follows each promise on that day's 15-minute candles |
+| Backtest | 4 years, or any years since 2008 | About 45 trading days, because free 15-minute candles do not go back further. It grows as you use the app |
+
+- **Switching** takes back suggested trades of the other mood that were not sent yet, also approved ones. Shares you hold and orders on their way are left alone. Holdings are always reviewed on daily candles, so a share bought for months is not sold because of one bad afternoon.
+- **Real money in Intraday mood** gets a suggestion only when the trade is expected to pay after costs. In the backtest of 28 December 2026 not one trade was. With TEST money the trades are suggested anyway, and each says what it is expected to lose.
+- **Real same-day trades** get a stop loss at Zerodha at once. Skymoney has to stay open to sell at the target or at 3:10 pm. If it cannot sell, it tells you to do it in Kite.
+- The Automation only buys first and sells later. It never sells short by itself.
+- **Momentum** is a rule about the past year and does not follow the mood.
 
 ## What the backtests showed
 
@@ -128,7 +159,7 @@ The "hits target first" chances were checked on 88,499 plans from 2018 to 2026. 
 | Mid cap | 12.7% | 10% | -22% | 12% | -48% |
 | Small cap | 17.7% | 14% | -27% | 10% | -63% |
 
-A NIFTY 50 fund made 11.7% a year over the same years, and about 10.7% after tax when sold once at the end. So in large caps a simple index fund did better. In small caps the engine did better, but these years were used to improve it, so expect less. The falls are much smaller than when holding. Read the returns as rough: moving the time limit by a few days changed them by up to 3 points. A different period for each section (9 months for mid caps, 3 for small caps) looked better at first, but the gain was mostly luck or extra risk. [Test 5 in the diary](docs/experiments.md) has the details, and Settings can still change the period.
+A NIFTY 50 fund made 11.7% a year over the same years, and about 10.7% after tax when sold once at the end. So in large caps a simple index fund did better. In small caps the engine did better, but these years were used to improve it, so expect less. The falls are much smaller than when holding. These figures are from before the repairs of 28 December 2026, which moved the last four years by -4 to +4 points a year ([test 13](docs/experiments.md)). Read the returns as rough: moving the time limit by a few days changed them by up to 3 points. A different period for each section (9 months for mid caps, 3 for small caps) looked better at first, but the gain was mostly luck or extra risk. [Test 5 in the diary](docs/experiments.md) has the details, and Settings can still change the period.
 
 The Backtest page also shows the result after income tax, and what idle cash could add in a liquid fund. Tax takes 2 to 4 points a year. "Chance it is skill" allows for about 200 versions of the rules tried while building the engine.
 
@@ -138,7 +169,7 @@ On the Backtest page, set Period to **Choose years** and pick any start and end 
 
 ### The live bot, signals only
 
-The Live bot page watches up to 40 shares and ETFs that you choose. While the market is open, it follows live prices and runs all 20 strategies once a minute, with the price so far as today's price.
+The Live bot page watches up to 40 shares and ETFs that you choose. While the market is open, it follows live prices and runs all 20 strategies once a minute, with the price so far as today's price. In Intraday mood they run when a 15-minute candle closes.
 
 - **It only shows signals.** It never buys or sells anything, neither with real money nor in TEST. Acting on a signal is up to you.
 - **A signal changes only when a 15-minute candle closes.** Between two closes, the page shows which way the votes are leaning. Click a share to see how each strategy votes.
@@ -171,7 +202,7 @@ What it still cannot do: company accounts are not tested, because their past pub
 In early January and July, refresh the company lists (needs `openpyxl`, downloads about 600 MB the first time):
 
 ```powershell
-D:/ai-env/Scripts/python.exe tools/build_history.py
+python tools/build_history.py
 ```
 
 ## Security
@@ -187,17 +218,17 @@ D:/ai-env/Scripts/python.exe tools/build_history.py
 ## Development
 
 ```powershell
-D:/ai-env/Scripts/python.exe -m pip install -r requirements.txt -r requirements-dev.txt
-D:/ai-env/Scripts/python.exe -m pytest -q
-D:/ai-env/Scripts/python.exe -m PyInstaller packaging/skymoney.spec --noconfirm
-D:/ai-env/Scripts/python.exe tools/build_linux.py
-D:/ai-env/Scripts/python.exe -m pip_audit --disable-pip --require-hashes -r packaging/requirements.lock
+python -m pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q
+python -m PyInstaller packaging/skymoney.spec --noconfirm
+python tools/build_linux.py
+python -m pip_audit --disable-pip --require-hashes -r packaging/requirements.lock
 ```
 
 After changing `requirements.txt`, refresh the lock:
 
 ```powershell
-D:/ai-env/Scripts/python.exe -m uv pip compile requirements.txt --generate-hashes --universal --python-version 3.11.5 --no-header -o packaging/requirements.lock
+python -m uv pip compile requirements.txt --generate-hashes --universal --python-version 3.11.5 --no-header -o packaging/requirements.lock
 ```
 
 `Skymoney.exe --self-test` opens the window, checks it, and writes `selftest.json` to the data folder (`~/.skymoney`, or `SKYMONEY_HOME` if set).

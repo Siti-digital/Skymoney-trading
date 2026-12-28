@@ -10,6 +10,10 @@ A trade is sent only while all of this is true:
     off after every start.
 Otherwise the trade waits, and says why. Real orders go through broker/guard.py, whose
 own limits still apply. An unclear answer is looked up and never sent a second time.
+
+A same-day trade is also sold here: at its target, or at 3:10 pm. Its stop loss waits at
+Zerodha from the start, so it holds even when Skymoney is closed. Selling needs the same
+switch as buying. When that is off, you are told to sell it yourself.
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ _allowed = -1  # the turn of POWER for which real orders were allowed
 _rest: dict[str, float] = {}  # trades to leave alone until then, after a check that costs requests
 _seen: dict[str, tuple[float, dict]] = {}  # the order book at the last look
 _asked = 0.0
+SELL_AT = "15:10"  # same-day trades are sold from here on, before Zerodha does it for a fee
+TRIES = 3  # sales sent for one same-day trade before it is left to you
 _one = threading.Lock()  # the clock and the button on the page never check trades at the same time
 
 
@@ -151,7 +157,10 @@ def look(p: dict, lookup, tell) -> bool:
         if symbol in held:
             _skip(p, "You already hold it now", tell)
             return False
-        if len(set(held) | set(acct["waiting"])) >= config.get("max_open_positions"):
+        if symbol in acct["day"]:
+            _skip(p, "It is already in a same-day trade", tell)
+            return False
+        if len(set(held) | set(acct["waiting"]) | set(acct["day"])) >= config.get("max_open_positions"):
             _wait(p, f"You are at your limit of {config.get('max_open_positions')} positions", 60)
             return False
         if acct["cash"] < proposals.LEAST_CASH and not started:
@@ -178,7 +187,7 @@ def _send_test(p: dict, item: dict, limit: float, q, tell) -> bool:
     if not store.claim(p["id"]):
         return False
     try:
-        out = paper.place(item, p["side"], b["qty"], "LIMIT", limit, "CNC", b["stop"], b["target"], _why(b))
+        out = paper.place(item, p["side"], b["qty"], "LIMIT", limit, b.get("product", "CNC"), b["stop"], b["target"], _why(b))
     except paper.OrderError as exc:
         store.mark(p["id"], "failed", str(exc))
         tell(f"TEST: {p['symbol']} was not sent", str(exc), "bad")
@@ -190,7 +199,7 @@ def _send_test(p: dict, item: dict, limit: float, q, tell) -> bool:
 def _send_real(p: dict, item: dict, limit: float, q, tell) -> bool:
     b = p["body"]
     try:
-        t = guard.prepare(item, p["side"], b["qty"], "LIMIT", limit, "CNC", b["stop"], b["target"], q, _why(b), auto=True)
+        t = guard.prepare(item, p["side"], b["qty"], "LIMIT", limit, b.get("product", "CNC"), b["stop"], b["target"], q, _why(b), auto=True)
     except (guard.GuardError, kite.KiteError) as exc:  # nothing has been sent
         _wait(p, str(exc), 60)
         return False
@@ -227,7 +236,7 @@ def _finish(p: dict, filled: float, fill: float, tell, short_of: str = "") -> No
         text += f". That is {abs(cost) / 100:.2f}% {'worse' if cost > 0 else 'better'} than the middle price just before"
         store.note("cost of the fill", p["id"], bps=cost)
     store.mark(p["id"], "done", text, filled=filled, fill=fill)
-    tell(f"{MONEY[p['mode']]}: {p['symbol']}", text + (". Its stop loss and target are being placed" if p["mode"] == "power" and p["side"] == "BUY" else ""), "good")
+    tell(f"{MONEY[p['mode']]}: {p['symbol']}", text + (("" if p["mode"] != "power" or p["side"] != "BUY" else f". Its stop loss is being placed. Skymoney sells it at the target or at {SELL_AT}, so keep it open" if proposals.is_day(p["body"]) else ". Its stop loss and target are being placed")), "good")
 
 
 def recover(tell) -> None:
@@ -305,6 +314,88 @@ def _follow_real(p: dict, book: list[dict], lookup, tell, last_call: bool) -> No
             _skip(p, f"Zerodha: {o['status_message'] or o['status'].lower()}" if o["status"] == "REJECTED" else "The order did not fill before the time for entries was over", tell)
     elif _over(p, last_call):
         guard.cancel(str(o["order_id"]))  # the next look then sees how much had filled
+
+
+# ---------- selling same-day trades ----------
+
+def close_day(lookup, tell, at) -> None:
+    """Every same-day trade that was bought today: sell it when it is time, and write down how it ended."""
+    for p in store.plans(at.date().isoformat(), "done"):
+        if p["side"] == "BUY" and proposals.is_day(p["body"]):
+            _guarded(_close_test if p["mode"] == "test" else _close_real, p, lookup, tell, at)
+
+
+def _closed(p: dict, text: str, tell, good: bool | None = None) -> None:
+    store.mark(p["id"], "closed", f"{p['note']}. {text}"[:500])
+    tell(f"{MONEY[p['mode']]}: the same-day trade in {p['symbol']} is over", text, "info" if good is None else "good" if good else "warn")
+
+
+def _close_test(p: dict, lookup, tell, at) -> None:
+    """The TEST account sells by itself at the stop, the target or 3:15 pm."""
+    if db.one("SELECT 1 AS x FROM positions WHERE symbol=? AND product='MIS'", (p["symbol"],)):
+        return
+    sold = db.one("SELECT SUM(qty) AS n, SUM(qty*fill) AS v, SUM(pnl) AS pnl, MAX(note) AS note FROM orders WHERE symbol=? AND side='SELL' AND product='MIS' AND status='FILLED' AND id>?", (p["symbol"], int(p["order_id"] or 0)))
+    if sold["n"]:
+        _closed(p, f"Sold {sold['n']:g} at {_money(sold['v'] / sold['n'])}: {sold['note'].lower()}. Result after costs {_money(sold['pnl'])}", tell, sold["pnl"] > 0)
+    else:
+        _closed(p, "The TEST account was reset", tell)
+
+
+def _close_real(p: dict, lookup, tell, at) -> None:
+    item = lookup(p["symbol"])
+    if not item or time.monotonic() < _rest.get(p["id"], 0) or not kite.connected():
+        return
+    q, late = feeds.quotes([item], 3.0).get(p["symbol"]), at >= market_days.at(at.date(), SELL_AT)
+    hit = bot.fresh(q, at) and q.price >= p["body"]["target"]
+    _rest[p["id"]] = time.monotonic() + (5 if hit or late else 30)
+    symbol, book = kite.trading_symbol(item), kite.orders()  # orders before the position, as everywhere
+    held = kite.intraday().get(symbol)
+    if held is None:  # Zerodha does not show it yet
+        return
+    bought = next((i for i, o in enumerate(book) if str(o["order_id"]) == str(p["order_id"])), -1)
+    fills = [o for o in book[bought + 1:] if o["tradingsymbol"] == symbol and o["product"] == "MIS" and o["transaction_type"] == "SELL" and int(o["filled_quantity"] or 0)]
+    n = sum(int(o["filled_quantity"]) for o in fills)
+    left = min(held, int(p["filled"] or 0) - n)  # shares of it that you bought yourself today are yours to sell
+    if left <= 0:
+        at_price = sum(int(o["filled_quantity"]) * float(o["average_price"] or 0) for o in fills) / n if n else 0
+        return _closed(p, f"Sold {n} at {_money(at_price)}, {100 * (at_price / p['fill'] - 1):+.2f}% before costs" if n and p["fill"] else "The position is closed", tell, at_price > p["fill"] if n else None)
+    if not hit and not late or not clock.is_session_time(at):
+        return
+    # Told to do it yourself at the target, it is still tried once more when the day ends.
+    said = [h for h in store.history(p["id"]) if h["event"] in ("selling", "sell it yourself") and (h["detail"].get("late") == late or h["detail"].get("final"))]
+    if any(h["event"] == "sell it yourself" for h in said):
+        return
+    if said and time.time() - said[-1]["at"] < 20:  # give the last one a moment
+        return
+
+    def yours(why: str, final: bool = False) -> None:
+        store.note("sell it yourself", p["id"], why=why, late=late, final=final)
+        tell(f"Real: sell {p['symbol']} yourself now", f"{why}. You still hold {left} for the same day. Sell them in Kite before 3:15 pm, or Zerodha closes them for a fee", "bad")
+    if not allowed():
+        return yours(real_problem() or "'Allow real orders' is off")
+    if len(said) >= TRIES:
+        return yours("Skymoney's sale did not go through")
+    if not q or not bot.fresh(q, at):
+        return yours("There is no live price") if late and at >= market_days.at(at.date(), "15:13") else None
+    waiting = [o for o in book if o["tradingsymbol"] == symbol and o["product"] == "MIS" and o["transaction_type"] == "SELL" and o["order_type"] not in guard.STOPS and o["status"] not in guard.FINAL]
+    if waiting:  # an earlier sale has not filled: take it back, and the next look sends a new one
+        for o in waiting:
+            if o.get("tag") == guard.EXIT_TAG:
+                guard.cancel(str(o["order_id"]))
+        return
+    limit = max(plan.tick(q.price * 0.99, down=False), q.lower or 0.0)  # it sells to the best buyers, down to 1% lower
+    try:
+        t = guard.prepare(item, "SELL", left, "LIMIT", limit, "MIS", None, None, q, auto=True)
+        store.note("selling", p["id"], qty=t["qty"], limit=limit, why="target" if hit else "time", late=late)  # written down first, so that a crash cannot repeat it blindly
+        guard.confirm(t["ticket"])
+    except guard.Unsure:
+        yours("Zerodha gave no clear answer to the sale. Look in Kite first whether it is there", final=True)
+    except (guard.GuardError, kite.KiteError) as exc:
+        log.warning("Automation, closing %s: %s", p["symbol"], type(exc).__name__)
+        if len(said) + 1 >= TRIES:
+            yours(str(exc))
+        else:
+            store.note("selling", p["id"], failed=str(exc)[:200], late=late)
 
 
 def pass_over(lookup, tell, at) -> int:

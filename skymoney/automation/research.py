@@ -2,6 +2,9 @@
 
 What qualifies is decided here by plain rules. The AI is asked about the few that did,
 and only to comment: if it fails, the trade says so and nothing else changes.
+
+It works in the mood of the engine. In the Intraday mood the votes come from 15-minute
+candles, and each trade is bought in the morning and sold by 3:15 pm the same day.
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ import logging
 from datetime import date
 
 from .. import __version__, brain, config, scanner
-from ..analysis import ensemble, plan
+from ..analysis import ensemble, plan, ranges
 from ..data import news, universe
 from . import market_days
 
@@ -36,22 +39,30 @@ def screen(r: dict) -> list[str]:
         out.append(f"Business score below your {config.get('auto_min_health'):g}")
     if r["turnover"] < config.get("auto_min_turnover") * 1e7:
         out.append("Too little trading")
-    if not p or p["ev_pct"] <= 0:
+    if not p or p["ev_pct"] <= 0 and not is_day(r):  # same-day trades hardly ever do. They say so, and stay in TEST
         out.append("No plan that pays after costs")
     return out
 
 
+def is_day(r: dict) -> bool:
+    return r.get("view", ranges.LONG) != ranges.LONG
+
+
 def plan_of(r: dict) -> dict | None:
-    """The plan the engine itself stands behind: the section's usual hold, as in the tests."""
+    """The plan the engine itself stands behind: the section's usual hold, as in the tests,
+    or in the Intraday mood the one that is out by 3:15 pm."""
+    if is_day(r):
+        return r["plan"] if r["plan"] and r["plan"]["style"] == "intraday" else None
     return r["usual"] and r["exact"] or r["plan"]
 
 
 def entry_range(p: dict, price: float, atr: float) -> tuple[float, float]:
     """The prices at which the plan still makes sense the next morning. Half a usual day's
-    move either way, less upwards when the reward would no longer be worth the risk."""
+    move either way, less upwards when the reward would no longer be worth the risk. A same-day target is so near
+    that even a little more matters."""
     least = plan.EVERY[p["style"]].min_rr
     worth = (p["target"] + least * p["stop"]) / (1 + least)
-    high = price + min(0.5 * atr, max(0.15 * atr, worth - price))
+    high = price + min(0.5 * atr, max((0.05 if p["style"] == "intraday" else 0.15) * atr, worth - price))
     low = max(price - 0.5 * atr, (price + p["stop"]) / 2)
     return plan.tick(low, down=False), plan.tick(high)
 
@@ -63,15 +74,18 @@ def snapshot(r: dict, s: scanner.Scan) -> dict:
     low, high = entry_range(p, r["price"], atr)
     votes = [v for v in ensemble.votes(s.signals, r["symbol"]) if v["score"] is not None and v["weight"] >= 0.2 and abs(v["score"]) > 0.3]
     risks = [f"It reaches its stop loss before its target in {100 * p['p_stop']:.0f}% of the simulated futures", *r["warnings"]]
+    day, view = is_day(r), ranges.RANGES[s.view]
+    if day and p["ev_pct"] <= 0:
+        risks.insert(0, f"After costs a trade like this is expected to lose {-p['ev_pct']:.2f}% on average. It is suggested for TEST money only")
     if r["news"]["word"] == "Bad" and not any("headlines" in x for x in risks):
         risks.append("Recent headlines about it are mostly bad")
-    return {"symbol": r["symbol"], "side": "BUY", "name": r["name"], "sector": r["sector"], "segment": s.segment, "price": r["price"], "atr": round(atr, 2), "entry_low": low, "entry_high": high,
+    return {**({"product": "MIS"} if day else {}), "symbol": r["symbol"], "side": "BUY", "name": r["name"], "sector": r["sector"], "segment": s.segment, "price": r["price"], "atr": round(atr, 2), "entry_low": low, "entry_high": high,
             "stop": p["stop"], "target": p["target"], "rr": p["rr"], "gain_pct": p["gain_pct"], "risk_pct": p["risk_pct"], "period": p["style"], "period_label": p["label"], "days": p["max_days"],
             "p_target": p["p_target"], "p_stop": p["p_stop"], "ev_pct": p["ev_pct"], "buy": r["buy"], "sell": r["sell"], "strength": r["strength"], "rank": r["top"], "health": r["health"], "health_score": r["health_score"],
             "pillars": s.health.get(r["symbol"], {}).get("pillars", {}), "turnover": r["turnover"], "news": r["news"]["word"], "headlines": [{k: n[k] for k in ("title", "source", "date")} for n in s.news.get(r["symbol"], [])[:4]],
             "votes_for": [v["label"] for v in sorted(votes, key=lambda v: -v["score"]) if v["score"] > 0][:6], "votes_against": [v["label"] for v in sorted(votes, key=lambda v: v["score"]) if v["score"] < 0][:6],
             "reasons": [f"Number {r['top']} of the strongest Buys among {len(s.rows)} {name} companies", f"{r['buy']}% of the votes say buy", f"Business: {r['health'].lower()}, {r['health_score']} of 100",
-                        f"Average result {p['ev_pct']:+.1f}% after costs, over {p['label']}", f"Shares with votes like these rose {r['hit']:.0f}% of the time in the next 10 trading days, against {r['base']:.0f}% for the group"],
+                        f"Average result {p['ev_pct']:+.1f}% after costs, {'bought and sold on the same day' if day else 'over ' + p['label']}", f"Shares with votes like these made money {r['hit']:.0f}% of the time over the next {view.next if day else '10 trading days'}, against {r['base']:.0f}% for the group"],
             "risks": risks, "engine": __version__, "day": s.panel.close.index[-1].date().isoformat()}
 
 
@@ -108,19 +122,20 @@ def study(session: str) -> dict:
     have = date.fromisoformat(universe.latest_bhav()["day"])
     if have < newest:
         raise NotReady(f"NSE's prices for {newest:%d %B} are not published yet")
-    out = {"session": session, "day": newest.isoformat(), "analysed": 0, "buys": 0, "qualified": 0, "sections": [], "turned_down": {}, "problems": [], "picks": []}
+    view = scanner.mood()
+    out = {"view": view, "session": session, "day": newest.isoformat(), "analysed": 0, "buys": 0, "qualified": 0, "sections": [], "turned_down": {}, "problems": [], "picks": []}
     good: list[tuple[dict, scanner.Scan]] = []
     for seg in [x for x in SECTIONS if config.get(f"auto_{x}")]:
         name = universe.SEGMENTS[seg]
         try:
-            s = scanner.build(seg, scanner.WHOLE[seg], "", {})
+            s = scanner.build(seg, scanner.WHOLE[seg], "", {}, view=view)
         except scanner.Stopped:
             raise
         except Exception as exc:
             log.warning("Automation, %s: %s", seg, type(exc).__name__, exc_info=True)
             out["problems"].append(f"{name} could not be analysed: {str(exc)[:200] or type(exc).__name__}")
             continue
-        last = s.panel.close.index[-1].date()
+        last = min(t.close.index[-1].date() for t in (s.panel, s.bars) if t is not None)
         if last < newest:
             raise NotReady(f"Prices for {name.lower()} companies stop at {last:%d %B}")
         out["sections"].append(seg)

@@ -15,7 +15,7 @@ from datetime import datetime
 from urllib.parse import quote as urlquote
 
 from . import __version__, bot, brain, clock, config, db, desktop, holding, momentum, movers, scanner, scorecard, vault
-from .analysis import plan
+from .analysis import plan, ranges
 from .analysis.strategies import LIBRARY
 from .automation import accounts, execution, market_days, proposals, runner, store
 from .broker import costs, guard, kite, login, paper
@@ -28,6 +28,7 @@ log = logging.getLogger("skymoney")
 SYMBOL = re.compile(r"^[A-Z0-9&_-]{1,30}$")
 MOST = 10_000
 SHORT_NOTE = "Same-day short sales like this lost about 0.1% per trade after costs from 2018 to 2026, when tested on thousands of falling shares. Use Sell as a warning to stay out, and try short sales with TEST money first."
+SHORT_RANGE_NOTE = "They describe the mood right now. On past prices they did not predict the next move: shares with a Buy rose about as often as shares with a Sell."  # diary, test 12
 MOST_BACKTEST = 500
 FIRST_YEAR = 2008  # the company lists start here
 KNOWN = (ValueError, RuntimeError, NetError, brain.BrainError, kite.KiteError, guard.GuardError)
@@ -76,6 +77,12 @@ def _symbol(x) -> str:
     if not isinstance(x, str) or not SYMBOL.match(x):
         raise ValueError("Unknown symbol")
     return x
+
+
+def _view(x) -> str:
+    if x and x not in ranges.RANGES:
+        raise ValueError("Unknown range")
+    return x or ""
 
 
 def _segment(x) -> str:
@@ -346,6 +353,8 @@ class Api:
             out.append(f"{n} trade{'s' if n > 1 else ''} you approved will not be sent")
         if db.one("SELECT 1 FROM protect WHERE status IN ('sending','searching','waiting')"):
             out.append("A real order may still fill, and its stop loss is only placed while Skymoney runs")
+        if day := [p["symbol"] for p in store.plans(clock.now().date().isoformat(), "done") if p["mode"] == "power" and p["body"].get("product") == "MIS"]:
+            out.append(f"{', '.join(day)}: bought for today only. Skymoney sells at the target or at 3:10 pm only while it runs")
         if scanner.job.snapshot()["running"]:
             out.append("The work that is running now will be lost")
         return ". ".join(out) + "." if out else ""
@@ -364,8 +373,8 @@ class Api:
         return {"version": __version__, "segments": universe.SEGMENTS, "settings": config.load(), "limits": {k: list(v[1:]) for k, v in config.SPEC.items()},
                 "strategies": [{"key": s.key, "label": s.label, "family": s.family, "idea": s.idea} for s in LIBRARY],
                 "styles": {k: s.label for k, s in plan.STYLES.items()}, "periods": {k: {"label": s.label, "days": s.days} for k, s in plan.PERIODS.items()},
-                "family": {k: list(v) for k, v in plan.FAMILY.items()}, "spans": {k: v[1] > 0 for k, v in chart.SPANS.items()},
-                "short_note": SHORT_NOTE, "ai": {k: {"label": c["label"], "maker": c["maker"]} for k, c in brain.CLOUD.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "backtest_years": [FIRST_YEAR, clock.now().year]}
+                "family": {k: list(v) for k, v in plan.FAMILY.items()}, "ranges": {k: {"label": r.label, "next": r.next, "candle": r.candle} for k, r in ranges.RANGES.items()}, "range_of": ranges.OF, "moods": ranges.MOODS, "spans": {k: v[1] > 0 for k, v in chart.SPANS.items()},
+                "short_note": SHORT_NOTE, "short_range_note": SHORT_RANGE_NOTE, "ai": {k: {"label": c["label"], "maker": c["maker"]} for k, c in brain.CLOUD.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "backtest_years": [FIRST_YEAR, clock.now().year]}
 
     @call
     def state(self, since=0):
@@ -379,7 +388,7 @@ class Api:
             fresh = [n for n in self._notices if n["id"] > int(since)]
         out = {"power": guard.power_on(), "halted": guard.halted(), **_market(found.get("^NSEI")), "feed": feed.name, "feed_short": feed.short, "feed_note": feeds.standby(),
                "tick_at": tick, "tick_age": time.time() - tick if tick else None, "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh, "alarms": list(guard.alarms.items()), "score": dict(scorecard.board),
-               "scan_at": scanner.current.at, "momentum_at": momentum.changed, "backtest_at": scanner.last_backtest.get("at", 0), "review_at": scanner.last_review.get("at", 0), "movers_at": movers.board["at"], "checked_at": scanner.board["at"], "connections": self._connections(),
+               "scan_at": scanner.current.at, "momentum_at": momentum.changed, "backtest_at": scanner.last_backtest.get("at", 0), "review_at": scanner.last_review.get("at", 0), "movers_at": movers.board["at"], "checked_at": scanner.board["at"], "ranged": dict(scanner.ranged_last), "connections": self._connections(),
                "auto": {"on": config.get("auto_on"), "mode": config.get("auto_mode"), "changed": store.changed, "unseen": store.unseen(), "waiting": len(store.plans(None, "waiting")), "real": execution.allowed(), "doing": runner.doing()},
                "lists_at": self._lists_at, "fetch_at": scanner.last_fetch.get("at", 0), "stream": feeds.streaming(), "indices": [
                    {"symbol": symbol, "label": label, "price": v[0] if v else None, "day": v[1] if v else None} for symbol, label, v in top]}
@@ -440,13 +449,13 @@ class Api:
     @call
     def analyse_movers(self):
         """Analyse only the shares now shown in Top performers."""
-        shown, most, owned = movers.view(), config.get("movers_show"), self._owned()
+        shown, most, owned, view = movers.view(), config.get("movers_show"), self._owned(), ranges.MOODS[config.get("mood")]
         names = [r["symbol"] for part in (shown["today"], shown["before"]) if part for side in ("up", "down") for r in part[side][:most]]
         if not names:
             raise ValueError("The lists are still empty. Try again in a moment")
 
         def work():
-            scanner.scan_movers(names, owned)
+            scanner.scan_movers(names, owned, view)
             threading.Thread(target=scanner.warm_ai, args=(True,), daemon=True).start()
         return scanner.job.start("movers", work)
 
@@ -561,35 +570,45 @@ class Api:
     @call
     def scan(self, segment, count, sector=""):
         segment, count, sector = _segment(segment), _count(count), _sector(sector)
-        owned = self._owned()
+        owned, view = self._owned(), ranges.MOODS[config.get("mood")]
 
         def work():
-            scanner.scan(segment, count, sector, owned)
+            scanner.scan(segment, count, sector, owned, view=view)
             threading.Thread(target=scanner.warm_ai, daemon=True).start()
         return scanner.job.start("scan", work)
 
     @call
     def analyse_one(self, segment, symbol):
         segment, symbol, owned = _segment(segment), _symbol(symbol), self._owned()
-        return scanner.job.start("scan", lambda: scanner.scan(segment, 0, "", owned, symbol))
+        view = ranges.MOODS[config.get("mood")]
+        return scanner.job.start("scan", lambda: scanner.scan(segment, 0, "", owned, symbol, view))
+
+    @call
+    def analyse_range(self, symbol, period):
+        """Run the strategies again for one share, on the candles that suit a holding time."""
+        symbol, owned = _symbol(symbol), self._owned()
+        if period not in plan.EVERY:
+            raise ValueError("Unknown holding time")
+        return scanner.job.start("range", lambda: scanner.analyse_range(symbol, ranges.of(period), owned))
 
     @call
     def results(self):
         s = scanner.current
-        return {"segment": s.segment, "at": s.at, "rows": s.rows, "day": s.panel.close.index[-1].date().isoformat() if s.panel is not None else None}
+        return {"view": scanner.about(s), "segment": s.segment, "at": s.at, "rows": s.rows, "day": s.panel.close.index[-1].date().isoformat() if s.panel is not None else None}
 
     @call
-    def detail(self, symbol, on_board=False):
-        """`on_board`: the answer from Top performers, not the one from a section."""
-        return scanner.detail(_symbol(symbol), on_board is True)
+    def detail(self, symbol, on_board=False, view=""):
+        """`on_board`: the answer from Top performers, not the one from a section. `view`: the
+        same share analysed on another range."""
+        return scanner.detail(_symbol(symbol), on_board is True, _view(view))
 
     @call
-    def ask_ai(self, symbol, on_board=False):
-        return scanner.ask_ai(_symbol(symbol), on_board is True)
+    def ask_ai(self, symbol, on_board=False, view=""):
+        return scanner.ask_ai(_symbol(symbol), on_board is True, _view(view))
 
     @call
-    def ai_ready(self, symbol, on_board=False):
-        return (scanner.board_notes if on_board is True else scanner.notes).get(_symbol(symbol))
+    def ai_ready(self, symbol, on_board=False, view=""):
+        return scanner.ai_note(_symbol(symbol), on_board is True, _view(view))
 
     @call
     def models(self):
@@ -655,6 +674,8 @@ class Api:
             years = (int(years[0]), int(years[1]))
             if not FIRST_YEAR <= years[0] <= years[1] <= this_year:
                 raise ValueError(f"Choose years from {FIRST_YEAR} to {this_year}, with the start before the end")
+        if intraday := scanner.mood() != ranges.LONG:
+            options = {k: v for k, v in options.items() if k in ("enter", "max_positions", "risk_pct", "futures")}
         usual = scanner.usual_hold(segment)
         # The diary tested six months as the positional plan, so a backtest starts on that one.
         clean = {"exits": options.pop("exits", None) or (usual if usual and usual != "6M" else "positional")}
@@ -664,6 +685,9 @@ class Api:
             if k not in shape or isinstance(v, bool) or not isinstance(v, (int, float)) or not shape[k][0] <= v <= shape[k][1]:
                 raise ValueError(f"Check the value for {k.replace('_', ' ')}")
             clean[k] = shape[k][2](v)
+        if intraday:
+            clean.pop("exits")
+            return scanner.job.start("backtest", lambda: scanner.run_day_backtest(segment, count, sector, clean))
         return scanner.job.start("backtest", lambda: scanner.run_backtest(segment, count, sector, clean, years))
 
     @call
@@ -812,7 +836,7 @@ class Api:
         day = market_days.next_session(now)
         today = now.date().isoformat() if market_days.is_session(now.date()) else None
         shown = [s for s in dict.fromkeys([today, day.isoformat()]) if s]
-        return {"on": config.get("auto_on"), "mode": config.get("auto_mode"), "doing": runner.doing(now), "least": proposals.LEAST_CASH, "next": day.isoformat(), "today": today,
+        return {"on": config.get("auto_on"), "mode": config.get("auto_mode"), "until": proposals.until(), "doing": runner.doing(now), "least": proposals.LEAST_CASH, "next": day.isoformat(), "today": today,
                 "days": [{"session": s, "runs": {k: store.run(s, k) for k in ("research", "plans:test", "plans:power", "report")}, "plans": store.plans(s)} for s in shown],
                 "past": [r for r in store.runs(60) if r["session"] not in shown and r["stage"] in ("research", "report")][:20],
                 "real": {"allowed": execution.allowed(), "why": execution.real_problem(), "power": guard.power_on(), "can": self._allow_power},
@@ -871,7 +895,7 @@ class Api:
                 raise ValueError("Switch the automation on first")
             if not store.plans(now.date().isoformat(), "approved"):
                 raise ValueError("There are no approved trades for today")
-            start, end = config.get("auto_enter"), config.get("auto_until")
+            start, end = config.get("auto_enter"), proposals.until()
             if not market_days.at(now.date(), start) <= now < market_days.at(now.date(), end):
                 raise ValueError(f"Trades are only sent between {start} and {end}. You can change this in Settings")
             execution.pass_over(self._lookup, runner.tell, now)
@@ -950,7 +974,11 @@ class Api:
                 raise ValueError(f"Save your {plan.title()} app's key and secret first")
             if guard.power_on():  # never carry real trading across to another key
                 guard.set_power(False)
+        before = config.get("mood")
         out = config.update(changes)
+        if out["mood"] != before:
+            runner.mood_changed()
+            scorecard.switched()
         if "feed" in changes:
             feeds.reset()
         if "kite_plan" in changes:

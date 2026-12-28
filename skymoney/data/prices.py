@@ -27,6 +27,8 @@ class Panel:
     index: pd.Series  # NIFTY 50 close on the same dates
     member: pd.DataFrame | None = None  # True while a stock belonged to the group; None means always
     dividend: pd.DataFrame | None = None  # rupees a share, on the day the stock went ex-dividend
+    busy: pd.Series | None = None  # candles shorter than a day: the usual volume at that time of day, 1 on average
+    swing: pd.Series | None = None  # and the usual size of a move
 
     @property
     def symbols(self) -> list[str]:
@@ -146,12 +148,12 @@ def load_since_2007(symbols: list[str], end: date, progress=None) -> dict[str, p
     return out
 
 
-def panel(frames: dict[str, pd.DataFrame], index: pd.Series) -> Panel:
-    """Align on the index calendar. Gaps of up to 5 sessions carry the last close
+def panel(frames: dict[str, pd.DataFrame], index: pd.Series, gap: int = 5) -> Panel:
+    """Align on the index calendar. Gaps of up to `gap` rows carry the last close
     forward with zero volume, longer gaps stay empty."""
     days = index.index
     close = pd.DataFrame({s: f["close"] for s, f in frames.items()}).reindex(days)
-    filled = close.ffill(limit=5)
+    filled = close.ffill(limit=gap)
     parts = {}
     for field in ("open", "high", "low"):
         raw = pd.DataFrame({s: f[field] for s, f in frames.items()}).reindex(days)

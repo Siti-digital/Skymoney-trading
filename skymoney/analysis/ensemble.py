@@ -13,6 +13,7 @@ from .strategies import LIBRARY, compute, trendiness
 
 HORIZON = 10  # trading days ahead that signals are judged on
 REFIT = 63  # weights are re-estimated once a quarter
+ENOUGH_DAYS = 30  # separate stretches of time at which a measured lead counts for half
 
 
 @dataclass
@@ -41,13 +42,20 @@ def _daily_ic(score: pd.DataFrame, target: pd.DataFrame) -> pd.Series:
     return ic.where(ok.sum(axis=1) >= 8)
 
 
-def _track_record(ic: np.ndarray, upto: int) -> float:
-    """t-statistic of the IC from non-overlapping windows that ended by `upto`."""
-    x = ic[:max(0, upto - HORIZON)][::-1][::HORIZON]
-    x = x[~np.isnan(x)]
-    if len(x) < 12:
+def _track_record(ic: np.ndarray, upto: int, h: int = HORIZON) -> float:
+    """t-statistic of the IC from non-overlapping windows that ended by `upto`. Windows can
+    be laid out in `h` ways, starting one day later each time. One layout alone made the
+    weights jump from evening to evening, so this is the average of all of them."""
+    known = ic[:max(0, upto - h)][::-1]
+    rows = math.ceil(len(known) / h)
+    if rows < 12:
         return 0.0
-    return float(x.mean() / (x.std(ddof=1) / math.sqrt(len(x)) + 1e-9))
+    x = np.concatenate([known, np.full(rows * h - len(known), np.nan)]).reshape(rows, h)
+    n = (~np.isnan(x)).sum(axis=0)
+    x = x[:, n >= 12]
+    if not x.shape[1]:
+        return 0.0
+    return float((np.nanmean(x, axis=0) / (np.nanstd(x, axis=0, ddof=1) / np.sqrt(n[n >= 12]) + 1e-9)).mean())
 
 
 def _weight(t: float) -> float:
@@ -55,11 +63,12 @@ def _weight(t: float) -> float:
     return float(np.clip(1 + t / 2, 0, 2))
 
 
-def build(p: Panel, record: dict[str, float] | None = None) -> Signals:
+def build(p: Panel, record: dict[str, float] | None = None, ahead: int = HORIZON) -> Signals:
     """`record` holds each strategy's track record from a larger group. Without it, they
-    are judged on this table alone."""
+    are judged on this table alone. `ahead` is how many rows ahead they are judged on."""
+    refit = max(REFIT, ahead)
     scores = compute(p)
-    fwd = forward_return(p)
+    fwd = forward_return(p, ahead)
     trend = trendiness(p)
     n = len(p.close)
     weights, tstat, tilt = {}, {}, {}
@@ -71,9 +80,9 @@ def build(p: Panel, record: dict[str, float] | None = None) -> Signals:
         else:
             ic = _daily_ic(scores[s.key], fwd).to_numpy()
             w = np.ones(n)
-            for start in range(0, n, REFIT):
-                w[start:start + REFIT] = _weight(_track_record(ic, start))
-            tstat[s.key] = _track_record(ic, n)
+            for start in range(0, n, refit):
+                w[start:start + refit] = _weight(_track_record(ic, start, ahead))
+            tstat[s.key] = _track_record(ic, n, ahead)
             w[-1] = _weight(tstat[s.key])  # today may use everything known today
         weights[s.key] = w
         t = {"trend": 0.5 + trend, "reversion": 1.5 - trend}.get(s.family)
@@ -95,47 +104,54 @@ class Calibration:
     mean: np.ndarray
     base: float
     samples: int
+    lead: np.ndarray  # how far shares with such a score beat the others on the same days
 
     def pack(self) -> dict:
-        return {"edges": self.edges.tolist(), "hit": self.hit.tolist(), "mean": self.mean.tolist(), "base": self.base, "samples": self.samples}
+        return {"edges": self.edges.tolist(), "hit": self.hit.tolist(), "mean": self.mean.tolist(), "base": self.base, "samples": self.samples, "lead": self.lead.tolist()}
 
     @classmethod
     def unpack(cls, x: dict) -> Calibration:
-        return cls(np.array(x["edges"]), np.array(x["hit"]), np.array(x["mean"]), x["base"], x["samples"])
+        return cls(np.array(x["edges"]), np.array(x["hit"]), np.array(x["mean"]), x["base"], x["samples"], np.array(x["lead"]))
 
     def lookup(self, x: float) -> dict:
         """`lead` is how far shares with this score beat the average one. Costs and the
         market's own rise are the same for all of them, so neither is in it."""
         i = int(np.searchsorted(self.edges, x))
-        return {"hit": float(self.hit[i]), "mean": float(self.mean[i]), "lead": float(self.mean[i] - self.mean.mean()), "base": self.base, "samples": self.samples}
+        return {"hit": float(self.hit[i]), "mean": float(self.mean[i]), "lead": float(self.lead[i]), "base": self.base, "samples": self.samples}
 
 
-def calibrate(p: Panel, sig: Signals, cost: float, bins=8, upto: int | None = None) -> Calibration:
-    """`upto` limits it to outcomes already known on that day, for backtests."""
-    end = None if upto is None else max(0, upto - HORIZON)
-    fwd = (forward_return(p) - cost).to_numpy()[:end]
+def calibrate(p: Panel, sig: Signals, cost: float, bins=8, upto: int | None = None, ahead: int = HORIZON) -> Calibration:
+    """`upto` limits it to outcomes already known on that day, for backtests.
+
+    Shares are compared only with the others on the same day: otherwise a score that is
+    common on good market days looks clever without picking anything. Evidence is counted in
+    days and not in shares, because a hundred shares that fall together are one event."""
+    end = None if upto is None else max(0, upto - ahead)
+    fwd = (forward_return(p, ahead) - cost).to_numpy()[:end]
     x = sig.composite.to_numpy()[:end]
     start = min(260, len(x) // 3)
-    rows = slice(start, None, 5)
-    x, fwd = x[rows].ravel(), fwd[rows].ravel()
+    step = max(5, ahead // 2)
+    x, fwd = x[start::step], np.clip(fwd[start::step], -0.4, 0.4)
     ok = ~np.isnan(x) & ~np.isnan(fwd)
-    x, fwd = x[ok], np.clip(fwd[ok], -0.4, 0.4)
+    count = np.maximum(ok.sum(axis=1, keepdims=True), 1)
+    over = (fwd - np.where(ok, fwd, 0).sum(axis=1, keepdims=True) / count)[ok]
+    won = ((fwd > 0) - (ok & (fwd > 0)).sum(axis=1, keepdims=True) / count)[ok]
+    day = np.broadcast_to(np.arange(len(x))[:, None], x.shape)[ok]
+    x, fwd = x[ok], fwd[ok]
     if len(x) < 200:
         base = float((fwd > 0).mean()) if len(x) else 0.5
-        return Calibration(np.array([]), np.array([0.5]), np.array([0.0]), base, len(x))
+        return Calibration(np.array([]), np.array([0.5]), np.array([0.0]), base, len(x), np.array([0.0]))
     edges = np.unique(np.quantile(x, np.linspace(0, 1, bins + 1)[1:-1]))
     slot = np.searchsorted(edges, x)
     base_hit, base_mean = float((fwd > 0).mean()), float(fwd.mean())
-    hit, mean = [], []
+    hit, lead = [], []
     for i in range(len(edges) + 1):
-        f = fwd[slot == i]
-        # Neighbouring days overlap, so real evidence is about a fifth of the row
-        # count. Pull small samples toward the average.
-        n = len(f) / 5
-        k = n / (n + 60)
-        hit.append(k * (f > 0).mean() + (1 - k) * base_hit if len(f) else base_hit)
-        mean.append(k * f.mean() + (1 - k) * base_mean if len(f) else base_mean)
-    return Calibration(edges, np.array(hit), np.array(mean), base_hit, len(x))
+        mine = slot == i
+        n = len(np.unique(day[mine])) * min(1.0, step / ahead)  # separate stretches of time
+        k = n / (n + ENOUGH_DAYS)  # little evidence is pulled toward no lead at all
+        hit.append(base_hit + (k * won[mine].mean() if n else 0.0))
+        lead.append(k * over[mine].mean() if n else 0.0)
+    return Calibration(edges, np.array(hit), base_mean + np.array(lead), base_hit, len(x), np.array(lead))
 
 
 def buy_share(bull, bear):

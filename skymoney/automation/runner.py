@@ -18,6 +18,7 @@ import time
 from datetime import datetime
 
 from .. import clock, config, desktop, scanner
+from ..analysis import ranges
 from ..broker import kite
 from ..microstructure import recorder
 from ..money import rupees
@@ -47,7 +48,7 @@ def tell(title: str, text: str, tone: str = "info") -> None:
 def session_for(at: datetime, by_hand: bool = False) -> str:
     """The trading day that research started now is for. By hand it may still be today."""
     today = at.date()
-    if by_hand and market_days.is_session(today) and at < market_days.at(today, config.get("auto_until")):
+    if by_hand and market_days.is_session(today) and at < market_days.at(today, proposals.until()):
         return today.isoformat()
     return market_days.next_session(at).isoformat()
 
@@ -60,6 +61,8 @@ def research_due(at: datetime) -> str | None:
         return None
     done = store.run(session, "research")
     if not done or done["status"] == "running":  # left over from a run that was cut off
+        return session
+    if done["status"] == "done" and done["body"].get("view", ranges.LONG) != scanner.mood():  # you changed the mood since
         return session
     if done["status"] == "waiting" and time.time() - done["ended"] > LATE_FILE:
         return session
@@ -93,6 +96,8 @@ def _work(session: str) -> None:
 
 def _suggest(session: str, found: dict, modes) -> None:
     """Trades for each account, then one message about all of them."""
+    if found.get("view", ranges.LONG) != scanner.mood():  # you changed the mood while it was researching. It runs again
+        return
     lines, count = [], 0
     for mode in modes:
         n, text = _for(session, mode, found["picks"])
@@ -144,9 +149,20 @@ def _late_half(at: datetime) -> str | None:
         return None
     for session in dict.fromkeys((session_for(at, True), session_for(at))):
         half, whole = store.run(session, "plans:power"), store.run(session, "research")
-        if half and half["status"] == "waiting" and time.time() - half["ended"] > 30 and whole and whole["status"] == "done":
+        if half and half["status"] == "waiting" and time.time() - half["ended"] > 30 and whole and whole["status"] == "done" and whole["body"].get("view", ranges.LONG) == scanner.mood():
             return session
     return None
+
+
+def mood_changed() -> None:
+    """Suggestions of the other mood are taken back, also approved ones, as long as they were
+    not sent. Holdings and orders on their way are left alone."""
+    gone = [p for p in store.plans(None, *store.OPEN) if p["side"] == "BUY" and proposals.is_day(p["body"]) != proposals.day_mood()]
+    for p in gone:
+        store.mark(p["id"], store.WITHDRAWN, "You changed the mood of the engine")
+    if gone:
+        again = " New research follows by itself" if config.get("auto_on") else ""
+        tell("Suggested trades taken back", f"{', '.join(dict.fromkeys(p['symbol'] for p in gone))}: suggested in the other mood of the engine, so not traded.{again}", "info")
 
 
 def start_research(session: str) -> int:
@@ -181,7 +197,7 @@ def report(session: str) -> dict:
     """The day in numbers. It only reads: positions stay open as planned."""
     ps, out = store.plans(session), {"accounts": {}}
     out["trades"] = [{k: p[k] for k in ("id", "mode", "symbol", "side", "status", "filled", "fill", "note")} for p in ps]
-    out["count"] = {s: sum(p["status"] == s for p in ps) for s in ("done", "sent", "unsure", "skipped", "failed", "rejected", "expired", "waiting", "approved")}
+    out["count"] = {s: sum(p["status"] == s for p in ps) for s in ("done", "closed", "sent", "unsure", "skipped", "failed", "rejected", "expired", "waiting", "approved")}
     for mode in dict.fromkeys([*proposals.modes(), *(p["mode"] for p in ps)]):
         try:
             a = accounts.read(mode, _lookup)
@@ -196,13 +212,13 @@ def make_report(session: str) -> None:
     out = report(session)
     n, lines = out["count"], []
     for p in out["trades"]:
-        if p["status"] in ("done", "failed", "unsure", "sent") or p["status"] == "skipped" and p["note"]:
+        if p["status"] in ("done", "closed", "failed", "unsure", "sent") or p["status"] == "skipped" and p["note"]:
             lines.append(f"{'TEST' if p['mode'] == 'test' else 'Real'} {p['symbol']}: {p['note']}")
     for mode, a in out["accounts"].items():
         name = "TEST" if mode == "test" else "Real"
         lines.append(f"{name} account: {a['error']}" if "error" in a else f"{name} account: {rupees(a['total'])}, {len(a['held'])} holding{'s' if len(a['held']) != 1 else ''}, all left open")
     store.end(session, "report", "done", "", out)
-    tell(f"Today: {n['done']} done, {n['skipped'] + n['failed'] + n['expired']} not done", ". ".join(lines) + ".", "bad" if n["failed"] or n["unsure"] else "info")
+    tell(f"Today: {n['done'] + n['closed']} done, {n['skipped'] + n['failed'] + n['expired']} not done", ". ".join(lines) + ".", "bad" if n["failed"] or n["unsure"] else "info")
 
 
 # ---------- the loop ----------
@@ -216,6 +232,8 @@ def step(at: datetime) -> None:
     today, on = at.date(), config.get("auto_on")
     last_call = market_days.is_session(today) and at >= market_days.at(today, config.get("auto_until"))
     execution.follow(_lookup, tell, last_call)  # also with the automation off: what was sent must be followed
+    if market_days.is_session(today):
+        execution.close_day(_lookup, tell, at)  # a same-day trade must end today, whatever the switches say
     for p in store.expire():
         tell(f"{execution.MONEY[p['mode']]}: {p['symbol']} was not {'bought' if p['side'] == 'BUY' else 'sold'}", p["note"], "warn")
     if not on:
@@ -271,7 +289,7 @@ def doing(at: datetime | None = None) -> str:
         return "Researching now"
     today = at.date()
     left = store.plans(today.isoformat(), "approved") if market_days.is_session(today) else []
-    if left and at < market_days.at(today, config.get("auto_until")):
+    if left and at < market_days.at(today, proposals.until()):
         return f"{len(left)} approved trade{'s' if len(left) > 1 else ''} to send today"
     day = market_days.next_session(at)
     when, done = market_days.at(market_days.session_before(day), config.get("auto_time")), store.run(day.isoformat(), "research")

@@ -136,6 +136,20 @@ def _futures(f: pd.DataFrame, days: int, drift: float, seed: int, paths: int = P
     return {"open": np.exp(begin + r[pick, 0] * scale), "high": np.exp(begin + r[pick, 1] * scale), "low": np.exp(begin + r[pick, 2] * scale), "close": np.exp(end)}
 
 
+def _same_day(f: pd.DataFrame, drift: float, seed: int, paths: int = PATHS):
+    """Like _futures, for a trade opened and closed on one day: real days from open to
+    close. The jump overnight is left out, because such a trade never sleeps on it."""
+    f = f.iloc[-300:]
+    r = np.log(pd.DataFrame({k: f[k] / f["open"] for k in ("high", "low", "close")})).replace([np.inf, -np.inf], np.nan).dropna().clip(-0.2, 0.2).to_numpy()
+    if len(r) < 20:
+        return None
+    close = r[:, 2]
+    now = math.sqrt(pd.Series(close ** 2).ewm(span=30).mean().iloc[-1])
+    r = (r - close.mean()) * float(np.clip(now / (close.std() or 1), 0.4, 2.5))
+    day = np.exp(r + drift - math.log(np.exp(r[:, 2]).mean()))[np.random.default_rng(seed).integers(0, len(r), paths)]
+    return {"open": np.ones((paths, 1)), "high": day[:, :1], "low": day[:, 1:2], "close": day[:, 2:]}
+
+
 def _first(hit: np.ndarray, days: int) -> np.ndarray:
     """The first day each path touched a level, or days + 1 if it never did."""
     at = hit.argmax(1)
@@ -174,7 +188,8 @@ def make(f: pd.DataFrame, symbol: str, price: float, style_key: str, edge: float
         return None
     zones = zones or levels(f, price)
     unit = zones["atr"]
-    sim = sim or _futures(f, style.days, _drift(edge), zlib.crc32(symbol.encode()), paths)
+    seed = zlib.crc32(symbol.encode())
+    sim = _same_day(f, _drift(edge), seed, paths) if style_key == "intraday" else sim or _futures(f, style.days, _drift(edge), seed, paths)
     if sim is None:
         return None
     sim = {k: v[:, :style.days] for k, v in sim.items()}
@@ -225,12 +240,14 @@ def make_all(f: pd.DataFrame, symbol: str, price: float, edge: float, cost: floa
     if len(f) < 25 or price <= 0:
         return {}
     zones, seed, out, groups = zones or levels(f, price), zlib.crc32(symbol.encode()), {}, {}
-    for k in keys:  # a year of futures covers every shorter period. Five years needs its own
+    if "intraday" in keys and (made := make(f, symbol, price, "intraday", edge, cost if day_cost is None else day_cost, zones, paths)):
+        out["intraday"] = made
+    for k in [k for k in keys if k != "intraday"]:  # a year of futures covers every shorter period. Five years needs its own
         groups.setdefault(EVERY[k].days <= 252, []).append(k)
     for found in groups.values():
         sim = _futures(f, max(EVERY[k].days for k in found), _drift(edge), seed, paths)
         for k in found if sim else ():
-            made = make(f, symbol, price, k, edge, day_cost if k == "intraday" and day_cost is not None else cost, zones, paths, sim)
+            made = make(f, symbol, price, k, edge, cost, zones, paths, sim)
             if made:
                 out[k] = made
     return {k: out[k] for k in keys if k in out}

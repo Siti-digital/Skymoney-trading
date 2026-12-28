@@ -18,7 +18,7 @@ def market(monkeypatch, panel):
     homes, asked = {s: "small" if s in ("S10", "S11") else "mid" for s in names}, {"panels": [], "accounts": []}
     monkeypatch.setattr(scanner, "_home", homes.get)
     monkeypatch.setattr(universe, "around", lambda seg, symbol, count=30: [dict(i) for i in items])
-    monkeypatch.setattr(scanner, "lesson", lambda seg, say=None, tick=None: None)
+    monkeypatch.setattr(scanner, "lesson", lambda seg, say=None, tick=None, view="6M": None)
     monkeypatch.setattr(scanner.prices, "load_panel", lambda symbols, **k: asked["panels"].append(symbols) or panel)
     monkeypatch.setattr(scanner.fundamentals, "assess_many", lambda items, progress=None: asked["accounts"].extend(i["symbol"] for i in items) or {i["symbol"]: {"verdict": "Strong", "score": 80, "flags": [], "pillars": {}, "metrics": []} for i in items})
     monkeypatch.setattr(universe, "learn_sectors", lambda found: None)
@@ -65,8 +65,8 @@ def test_the_button_sends_exactly_what_is_on_the_page(market, monkeypatch):
     row = lambda s: {"symbol": s, "name": s, "price": 1.0, "day": 1.0, "turnover": 1.0, "locked": ""}  # noqa: E731
     both = {"day": "2026-12-24", "live": False, "up": [row(f"S{n}") for n in range(12)], "down": [row("NEW1")]}
     monkeypatch.setattr(movers, "view", lambda: {"at": 1.0, "live": False, "today": both, "before": None, "note": "", "error": "", "every": 300, "chosen": 300, "show": 10})
-    sent = []
-    monkeypatch.setattr(scanner, "scan_movers", lambda names, owned: sent.append(names))
+    sent, views = [], []
+    monkeypatch.setattr(scanner, "scan_movers", lambda names, owned, view: sent.append(names) or views.append(view))
     monkeypatch.setattr(scanner, "warm_ai", lambda on_board: None)
     monkeypatch.setattr(scanner.job, "start", lambda kind, work: work() or 1)
     monkeypatch.setattr(guard, "_power", False)
@@ -74,7 +74,7 @@ def test_the_button_sends_exactly_what_is_on_the_page(market, monkeypatch):
     monkeypatch.setattr(api, "_owned", dict)
     assert api.analyse_movers()["ok"]
     assert sent == [[f"S{n}" for n in range(10)] + ["NEW1"]]  # ten are shown, so ten are analysed
-    assert api.movers()["data"]["checked"]["at"] == 0.0
+    assert views == ["6M"] and api.movers()["data"]["checked"]["at"] == 0.0
 
 
 def test_a_big_move_the_votes_cannot_know_about_is_said(market, monkeypatch):

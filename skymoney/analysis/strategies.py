@@ -58,6 +58,11 @@ def adx(p: Panel, n=14):
     return wilder(dx, n), pdi, mdi
 
 
+def busy_volume(p: Panel) -> DF:
+    """Volume against what is usual for that time of day. Daily candles have no time of day."""
+    return p.volume if p.busy is None else p.volume.div(p.busy, axis=0)
+
+
 def zscore(x: DF, n: int) -> DF:
     return (x - x.rolling(n).mean()) / x.rolling(n).std().replace(0, np.nan)
 
@@ -118,7 +123,8 @@ def high_52w(p):
 def donchian(p):
     hi, lo = p.high.rolling(55).max(), p.low.rolling(55).min()
     pos = 2 * (p.close - lo) / (hi - lo).replace(0, np.nan) - 1
-    busy = (p.volume / p.volume.rolling(50).mean().replace(0, np.nan)).clip(0.5, 1.5).fillna(1)
+    volume = busy_volume(p)
+    busy = (volume / volume.rolling(50).mean().replace(0, np.nan)).clip(0.5, 1.5).fillna(1)
     return (pos ** 3 * busy).clip(-1, 1)
 
 
@@ -157,11 +163,8 @@ def kalman(p):
     measured in units of the filter's own uncertainty."""
     y = np.log(p.close).to_numpy()
     n = y.shape[1]
-    early = np.diff(y[:60], axis=0)
-    enough = (~np.isnan(early)).sum(axis=0) > 20
-    obs = np.full(n, 4e-4)
-    if enough.any():
-        obs[enough] = np.nanvar(early[:, enough], axis=0).clip(min=1e-6)
+    # How noisy the share is now, not how noisy it was when its history began.
+    noise = np.log(p.close).diff().rolling(60, min_periods=20).var().clip(lower=1e-6).ffill().fillna(4e-4).to_numpy()
     q_l, q_s = 0.5, 0.0008  # relative to observation noise
     level, slope, seen = np.zeros(n), np.zeros(n), np.zeros(n)
     p11, p12, p22 = np.full(n, 10.0), np.zeros(n), np.full(n, 0.1)
@@ -177,7 +180,7 @@ def kalman(p):
         level, slope = np.where(ok, lp + k1 * err, level), np.where(ok, slope + k2 * err, slope)
         p11, p12, p22 = np.where(ok, (1 - k1) * a11, p11), np.where(ok, (1 - k1) * a12, p12), np.where(ok, a22 - k2 * a12, p22)
         seen += ok
-        out[t] = np.where(ok & (seen > 60), np.tanh(slope / np.sqrt(obs * p22) / 1.5), np.nan)
+        out[t] = np.where(ok & (seen > 60), np.tanh(slope / np.sqrt(noise[t] * p22) / 1.5), np.nan)
     return DF(out, p.close.index, p.close.columns)
 
 
@@ -192,6 +195,9 @@ def squeeze(p):
 
 
 # ---------- mean reversion and statistical arbitrage ----------
+
+LUCK = -2.6  # Dickey and Fuller's 10% limit for 60 values
+
 
 def rsi2(p):
     c, r = p.close, rsi(p.close, 2)
@@ -228,9 +234,14 @@ def stat_arb(p, n=60):
     fair = a / (1 - b)
     noise = (x - a - b * lag).rolling(n).std()
     sigma = noise / np.sqrt((1 - b ** 2).clip(lower=1e-4))
+    # Pure luck also looks as if it returns to fair. Only trade when it returns faster than
+    # luck does nine times in ten (Dickey and Fuller's test).
+    spread = ((lag ** 2).rolling(n).mean() - ml ** 2).clip(lower=0)
+    left = ((x ** 2).rolling(n).mean() - mx ** 2 - b ** 2 * spread).clip(lower=0)
+    sure = (b - 1) / np.sqrt(left / (n - 2) / spread.replace(0, np.nan))
     half_life = -np.log(2) / np.log(b.clip(1e-6, 0.99999))
     s = (-(x - fair) / sigma.replace(0, np.nan) / 2).clip(-1, 1)
-    return s.where((b > 0) & (b < 1) & (half_life < 20), 0.0).where(beta.notna() & sigma.notna())
+    return s.where((b > 0) & (b < 1) & (half_life < 20) & (sure < LUCK), 0.0).where(beta.notna() & sigma.notna())
 
 
 def reversal(p):
@@ -242,21 +253,23 @@ def reversal(p):
 # ---------- volume and order flow ----------
 
 def money_flow(p):
-    span = (p.high - p.low).replace(0, np.nan)
-    pressure = ((2 * p.close - p.high - p.low) / span).fillna(0) * p.volume
-    cmf = pressure.rolling(20).sum() / p.volume.rolling(20).sum().replace(0, np.nan)
-    obv = (np.sign(p.close.diff()) * p.volume).fillna(0).cumsum()
-    slope = (obv - obv.shift(20)) / p.volume.rolling(20).sum().replace(0, np.nan)
+    span, volume = (p.high - p.low).replace(0, np.nan), busy_volume(p)
+    pressure = ((2 * p.close - p.high - p.low) / span).fillna(0) * volume
+    cmf = pressure.rolling(20).sum() / volume.rolling(20).sum().replace(0, np.nan)
+    obv = (np.sign(p.close.diff()) * volume).fillna(0).cumsum()
+    slope = (obv - obv.shift(20)) / volume.rolling(20).sum().replace(0, np.nan)
     return (0.5 * squash(4 * cmf) + 0.5 * squash(2 * slope)).where(p.close.notna())
 
 
 def flow_imbalance(p):
     """Bulk volume classification (Easley, Lopez de Prado, O'Hara): infer how much
     of each day's volume was buying from the size of the price move."""
-    d = p.close.diff()
+    d, volume = p.close.diff(), busy_volume(p)
+    if p.swing is not None:  # the first candle of a day always moves most
+        d = d.div(p.swing, axis=0)
     z = d / d.rolling(50).std().replace(0, np.nan)
-    signed = np.tanh(z * 0.8) * p.volume  # close to 2*Phi(z)-1, much faster
-    return squash(4 * signed.rolling(10).sum() / p.volume.rolling(10).sum().replace(0, np.nan))
+    signed = np.tanh(z * 0.8) * volume  # close to 2*Phi(z)-1, much faster
+    return squash(4 * signed.rolling(10).sum() / volume.rolling(10).sum().replace(0, np.nan))
 
 
 def vwap(p, n=20):
