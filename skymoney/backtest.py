@@ -25,7 +25,7 @@ from .data.prices import Panel
 WARMUP = 260
 LEAVE = 0.35  # a holding is sold when the buy share of its votes falls below this
 HISTORY = 330  # days of prices the live plan looks at
-TRIES = 200  # rule variations tried while building the engine, by the diary's own count (docs/experiments.md, test 8)
+TRIES = 205  # rule variations tried while building the engine, by the diary's own count (docs/experiments.md, tests 8 and 13)
 N = NormalDist()
 
 

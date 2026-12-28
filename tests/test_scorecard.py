@@ -93,7 +93,7 @@ def test_the_account_takes_ten_at_a_time_and_compounds():
 
 def ended(result, ev, n=40, seed=1):
     noise = np.random.default_rng(seed).normal(0, 8, n)
-    return [promise(id=i, ev=ev, status="time", ended="2026-01-06", result=float(x), nifty_result=0.0, path={"2026-01-06": 0.0}) for i, x in enumerate(result + noise - noise.mean())]
+    return [promise(id=i, ev=ev, status="time", ended="2026-01-06", result=float(x), nifty_result=0.0, path={"2026-01-06": 0.0}, full=True) for i, x in enumerate(result + noise - noise.mean())]
 
 
 def test_a_gap_beyond_luck_says_pause():

@@ -639,3 +639,66 @@ Each cell is return a year / Sharpe / worst fall, after charges, slippage and di
 - Income tax is not included. Both rules sell within a year.
 
 **Lesson.** Good results and momentum are probably two ways into the same thing: small caps that the market has started to like. The app already has the simpler one.
+
+## 12. Do votes on short candles predict short moves? (28 December 2026)
+
+**Idea, from the owner.** The strategies always read daily candles, whatever holding time was chosen. A share can fall for a day inside a good half-year. So the strategies should read the candles that belong to the holding time.
+
+**What was built.** Six ranges, each judged on what followed over its own time: 1 day (15-minute candles), 5 days (30-minute), 2 weeks and 1 month (hourly), 3 months (half-day), and 6 months (daily, exactly the engine of tests 1 to 8).
+
+**Method.** Yahoo's candles for today's 100 large and 150 mid caps: 60 trading days for the first two ranges, and January 2024 to December 2026 for the others. Votes at the close of each day, bought at the next open. Track records use only what was known by then. A Buy is 65% or more, a Sell is 35% or less. There were no pass marks: the owner asked for the ranges whatever this shows, and it was measured to know what to say on the screen.
+
+| Range | Large: rose after a Buy | After a Sell | Mid: rose after a Buy | After a Sell |
+|---|---|---|---|---|
+| 1 day | 50.3% | 49.3% | 48.6% | 47.6% |
+| 5 days | 56.5% | 53.0% | 54.9% | 50.5% |
+| 2 weeks | 49.5% | 52.6% | 49.5% | 50.7% |
+| 1 month | 51.7% | 54.6% | 51.5% | 52.7% |
+| 3 months | 48.3% | 55.8% | 48.9% | 51.9% |
+
+**Verdict: no sign that they predict.** Compared with the other shares on the same days, no Buy or Sell group did better or worse by more than luck allows (every t-value is between -1.5 and 0.8). The average 1-day Buy lost 0.14% in large and 0.22% in mid caps after same-day costs of 0.31%.
+
+An earlier look compared candle sizes for each holding time, 5-minute ones included. None was clearly better, and 5-minute candles were the worst for one day.
+
+**What the app does with it.** The short ranges show the mood of the moment. The screen says that they did not predict, and warns on every Buy that costs are expected to eat. At first the Automation, the live bot, the scorecard and the backtest used only the 6 month range. Since test 14 they follow the mood.
+
+**How far to trust it.** 60 days is very little, and only 7 to 12 separate 5-day periods fit in it. Today's list was used for the past, which flatters every average but not the comparison between Buy and Sell.
+
+## 13. Six repairs from the probability books (28 December 2026)
+
+**What was wrong, and what was done.**
+
+1. **Scorecard.** Losers finish before winners, so the first results always look bad. Now a promise is judged only when its whole time is over, the market's own surprise is taken off, and promises over the same days count as partly one event. Two shares are 0.08 alike once the market is taken off; 0.1 is used. On 319 make-believe scorecards with honest promises, cut from real prices, the old rule said "Pause" wrongly in 23.8% and the new one in 1.6%.
+2. **Evidence.** Hit rates counted a hundred shares that fall together as a hundred proofs. Now shares are compared with the others on the same day, and evidence is counted in days.
+3. **Weights** used one way of cutting the past into 10-day windows. Now they are the average of all ten ways. Over ten evenings a weight moved 0.73 on average before, and 0.05 now, on a scale of 0 to 2.
+4. **Two strategies.** Statistical arbitrage voted on 72% of days on prices made of pure luck. With a test for a real return to fair value it is 9%. Kalman trend measured how noisy a share is from its first 60 days. Now it uses the latest 60.
+5. **Time of day.** On short candles, volume and moves are compared with what is usual at that time of day.
+6. **Same-day plans** no longer include the jump overnight, which a same-day trade never meets.
+
+**Old against new.** Repairs 2 to 4 change the Longterm votes too. Average of six settings over the last four years, with costs:
+
+| Section | Old: return a year | New | Old: worst fall | New |
+|---|---|---|---|---|
+| Large cap | 11.7% | 7.4% | -20.8% | -21.1% |
+| Mid cap | 9.0% | 13.1% | -17.7% | -17.0% |
+| Small cap | 13.8% | 14.9% | -19.8% | -21.7% |
+
+Each repair alone moved a section by -2.0 to +1.8 points.
+
+**Verdict: kept, because they remove errors, not because they earn more.** On average the return went from 11.5% to 11.8%, which is nothing. Large caps did worse, mid caps better, and moves of this size also come from changing a setting a little. How well the votes rank shares over the next 10 and 60 days did not change either.
+
+## 14. Same-day trading, tested (28 December 2026)
+
+**Method.** The Intraday backtest of the app: 15-minute candles of today's list, 44 trading days from 23 October to 28 December 2026. The strongest Buys of each evening are bought at 9:30 the next day and sold at the stop, the target or 3:15 pm. At most 10 a day, all taxes and fees, 0.1% slippage.
+
+| Section | Engine | Average trade before costs | After costs | Double slippage | Same group, held |
+|---|---|---|---|---|---|
+| Large cap (100) | -11.6% | +0.02% | -0.26% | -19.0% | +10.2% |
+| Mid cap (150) | -14.9% | -0.11% | -0.39% | -22.6% | +9.2% |
+| Small cap (100) | -0.8% | +0.18% | -0.09% | -9.6% | +7.5% |
+
+**Verdict: no sign of a profit.** Costs alone took 11% to 12% of the account in two months. All 20 strategies alone lost as well, in all three sections. Not one trade was expected to pay after costs by its own plan.
+
+**What the app does with it.** The whole engine can work as a same-day trader, as the owner asked. It suggests such a trade for real money only when the plan is expected to pay after costs. With TEST money it suggests them anyway and says what they are expected to lose.
+
+**How far to trust it.** 44 days is very little, and the market rose 11.7% in them. It shows clearly what the costs are. It cannot show what the votes are worth over years.

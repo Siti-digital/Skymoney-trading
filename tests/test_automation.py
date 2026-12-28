@@ -201,6 +201,8 @@ def test_the_price_range_keeps_the_reward_worth_the_risk(world):
     assert 90 < low < 100 < high <= 102.0
     tight = {**row()["exact"], "target": 112.0}
     assert research.entry_range(tight, 100.0, 4.0)[1] <= 100.6 + 0.01
+    same_day = {"style": "intraday", "stop": 98.0, "target": 102.0}  # hardly more is paid than the reward is worth
+    assert research.entry_range(same_day, 100.0, 4.0)[1] <= 100.2 + 0.01
 
 
 def account(cash=100_000.0, held=(), waiting=(), total=None):
@@ -214,7 +216,7 @@ def test_trades_stay_inside_every_limit(world):
     assert len(out) == 3 and "3 new trades" in left[0]["why"]
     assert all(x["value"] <= 15_000 and x["at_risk"] <= 1000 for x in out)  # 15% of the account, 1% at risk
     assert proposals.fit("test", names[:1], account(held=["S0"]))[1][0]["why"] == "You already hold it"
-    assert "already waiting" in proposals.fit("test", names[:1], account(waiting=["S0"]))[1][0]["why"]
+    assert "already being traded" in proposals.fit("test", names[:1], account(waiting=["S0"]))[1][0]["why"]
     config.update({"auto_max_sector": 1})
     assert len(proposals.fit("test", [pick("A"), pick("B")], account())[0]) == 1
     config.update({"max_open_positions": 2})

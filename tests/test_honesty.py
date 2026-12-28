@@ -55,7 +55,7 @@ def test_the_cost_of_a_trade_is_paid_once():
 # ---------- learning ----------
 
 def test_the_lead_is_measured_against_the_average_share():
-    c = ensemble.Calibration(np.array([0.0]), np.array([.4, .6]), np.array([-0.01, 0.03]), .5, 900)
+    c = ensemble.Calibration(np.array([0.0]), np.array([.4, .6]), np.array([-0.01, 0.03]), .5, 900, np.array([-0.02, 0.02]))
     assert c.lookup(-1)["lead"] == pytest.approx(-0.02) and c.lookup(1)["lead"] == pytest.approx(0.02)
     assert ensemble.Calibration.unpack(json.loads(json.dumps(c.pack()))).lookup(1) == c.lookup(1)
 

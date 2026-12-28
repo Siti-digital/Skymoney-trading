@@ -21,6 +21,7 @@ SPEC: dict[str, tuple] = {
     "slippage_bps": (10.0, 0.0, 200.0),
     "futures": (5_000, 500, 10_000),  # simulated price paths behind each live plan
     "min_buy_pct": (65, 50, 95),
+    "mood": ("long", ("long", "intraday")),  # which candles the strategies read: daily, or 15 minutes for the next day
     # The usual hold for strong and average companies, by section (diary, test 5). "best" picks for each share
     "hold_large": ("6M", ("best", "3M", "6M", "9M", "1Y")),
     "hold_mid": ("6M", ("best", "3M", "6M", "9M", "1Y")),

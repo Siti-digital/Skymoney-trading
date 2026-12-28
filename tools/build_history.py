@@ -7,7 +7,7 @@ prices from before 2021 where Yahoo's history is missing or plainly wrong.
 
 Run it in early January and early July, when AMFI publishes a new size list:
 
-    D:/ai-env/Scripts/python.exe tools/build_history.py
+    python tools/build_history.py
 
 Needs openpyxl, which the app itself does not. Downloads about 600 MB once.
 """

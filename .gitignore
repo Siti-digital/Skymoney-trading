@@ -2,7 +2,9 @@ __pycache__/
 *.pyc
 .devdata/
 build/
-dist/
+dist/*
+!dist/Skymoney.exe
+!dist/Skymoney-linux.sh
 .venv/
 .pytest_cache/
 .ruff_cache/
@@ -11,4 +13,4 @@ dist/
 *.db-*
 .env*
 settings.json
-.claude/settings.local.json
+.claude/

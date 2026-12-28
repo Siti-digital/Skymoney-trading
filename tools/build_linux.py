@@ -1,6 +1,6 @@
 """Packs Skymoney into one file for Linux: dist/Skymoney-linux.sh
 
-Run:  D:/ai-env/Scripts/python.exe tools/build_linux.py"""
+Run:  python tools/build_linux.py"""
 
 import base64
 import gzip
