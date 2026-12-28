@@ -120,8 +120,13 @@ def _row(r: dict) -> dict:
             "delivery": _num(r["DELIV_PER"])}
 
 
+_looking = [0.0, None]  # when we last checked for a missing daily file, and the thread doing it
+
+
 def latest_bhav() -> dict:
-    """Latest end-of-day file: every traded NSE security with turnover and delivery share."""
+    """Latest end-of-day file: every traded NSE security with turnover and delivery share.
+    After a holiday, or while the new file is late, the one before is used at once and
+    a background thread looks again every half hour."""
     want = clock.last_close_time().date()
 
     def build():
@@ -137,7 +142,15 @@ def latest_bhav() -> dict:
     with _lock:
         found = _cached(f"nse_file:{want}", 24 * 5, build)
         if found["day"] != want.isoformat():  # a holiday, or the file is late: look again every half hour
-            found = _cached(f"nse_file:{want}", 0.5, build)
+            idle = _looking[1] is None or not _looking[1].is_alive()
+            if idle and time.monotonic() - _looking[0] > 1800 and db.cache_get(f"nse_file:{want}", 1800) is None:
+                def look():
+                    try:
+                        _cached(f"nse_file:{want}", 0.5, build)
+                    except Exception as exc:
+                        log.warning("NSE's daily file: %s", type(exc).__name__)
+                _looking[:] = [time.monotonic(), threading.Thread(target=look, daemon=True)]
+                _looking[1].start()
         return found
 
 

@@ -26,6 +26,7 @@ from . import backtest, brain, clock, config, db, holding, scanner
 from .analysis import ensemble, fundamentals
 from .data import feeds, funds, indices, news, prices, universe
 from .data.prices import FIELDS, INDEX, Panel
+from .money import rupees
 
 log = logging.getLogger("skymoney")
 MOST = 40  # shares watched at once
@@ -148,10 +149,10 @@ def reached(p: Panel, symbol: str, call: dict, at: dict) -> tuple[str, float]:
 
 
 def ending(way: str, call: dict, at: dict, price: float, buy: int) -> str:
-    why = {"stop": f"The price reached the stop of ₹{at['stop']:,.2f}", "target": f"The price reached the target of ₹{at['target']:,.2f}",
+    why = {"stop": f"The price reached the stop of {rupees(at['stop'], 2)}", "target": f"The price reached the target of {rupees(at['target'], 2)}",
            "time": f"The planned {call['days']} trading days are over", "votes": f"Buy votes fell to {buy}%, below the {LEAVE}% needed to keep it"}[way]
     gain = 100 * (price / at["price"] - 1)
-    return f"{why}. The Buy of {_date(call['at'])} at ₹{at['price']:,.2f} ended {abs(gain):.1f}% {'higher' if gain >= 0 else 'lower'}, before costs"
+    return f"{why}. The Buy of {_date(call['at'])} at {rupees(at['price'], 2)} ended {abs(gain):.1f}% {'higher' if gain >= 0 else 'lower'}, before costs"
 
 
 def _date(ts: float) -> str:
@@ -201,7 +202,7 @@ def word(row: dict, saved: dict, at: dict | None, own: bool, today: date) -> tup
     if at:
         if saved["signal"] == "BUY" and row["buy"] >= config.get("min_buy_pct") and not own:
             return "BUY", saved["why"]
-        return "HOLD", f"It gave a Buy on {_date(json.loads(saved['call'])['at'])} at ₹{at['price']:,.2f}. Now {votes}. It turns to Sell below {LEAVE}%, at its stop or at its target"
+        return "HOLD", f"It gave a Buy on {_date(json.loads(saved['call'])['at'])} at {rupees(at['price'], 2)}. Now {votes}. It turns to Sell below {LEAVE}%, at its stop or at its target"
     if saved["ended"] and datetime.fromtimestamp(saved["ended"], clock.IST).date() == today:
         return "SELL", saved["why"]  # no new Buy on the same day
     if own:
@@ -289,7 +290,7 @@ def _change(saved: dict, now: str, why: str, price: float, at: float, tell, call
         known["levels"] = None
     if now not in ("BUY", "SELL"):
         return
-    tell(f"Live bot: {symbol} changed from {was.title()} to {now.title()} at ₹{price:,.2f}", "good" if now == "BUY" else "bad")
+    tell(f"Live bot: {symbol} changed from {was.title()} to {now.title()} at {rupees(price, 2)}", "good" if now == "BUY" else "bad")
     if config.get("bot_ai") and config.get("ai_enabled"):
         # To the AI a SELL means a same-day short sale. The end of a Buy is not one, and
         # neither is a SELL on a share you own, so it is not told the word for those.
@@ -313,7 +314,7 @@ def ask_next() -> bool:
     return True
 
 
-# ---------- the fast part: every two seconds ----------
+# ---------- the fast part: twice a second when prices stream, else every two seconds ----------
 
 def pulse(quotes: dict, at: datetime, tell=lambda text, tone="good": None) -> None:
     """New prices: show them, and end every Buy whose stop or target is reached."""
@@ -340,7 +341,10 @@ def pulse(quotes: dict, at: datetime, tell=lambda text, tone="good": None) -> No
 # ---------- running ----------
 
 def pause() -> float:
-    """Seconds between prices. Slower when nobody is looking or Upstox's limit is near."""
+    """Seconds between prices. Streamed ones cost no requests. Otherwise slower when
+    nobody is looking or Upstox's limit is near."""
+    if _groups and feeds.streaming(_items()):
+        return 0.5
     feed, every = feeds.active(), 2.0 if time.time() - _asked < WATCHED else 5.0
     if feed.name == "upstox":
         room = feed.room()

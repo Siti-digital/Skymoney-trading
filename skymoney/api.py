@@ -14,11 +14,14 @@ from collections import deque
 from datetime import datetime
 from urllib.parse import quote as urlquote
 
-from . import __version__, bot, brain, clock, config, db, holding, momentum, movers, scanner, scorecard, vault
+from . import __version__, bot, brain, clock, config, db, desktop, holding, momentum, movers, scanner, scorecard, vault
 from .analysis import plan
 from .analysis.strategies import LIBRARY
+from .automation import accounts, execution, market_days, proposals, runner, store
 from .broker import costs, guard, kite, login, paper
 from .data import chart, feeds, indices, news, prices, universe
+from .microstructure import recorder
+from .money import rupees
 from .net import NetError
 
 log = logging.getLogger("skymoney")
@@ -138,8 +141,10 @@ class Api:
         self._book: list[dict] = []
         self._book_key: tuple = ()
         self._lists_at = 0.0
+        self._answers: dict[str, dict] = {}  # what _soon() knows
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._desktop = lambda title, text: None  # Windows notifications, once there is an icon
 
     # ---------- internals ----------
 
@@ -155,10 +160,10 @@ class Api:
             if found:
                 return found
         day = universe.latest_bhav()["day"]
+        caps = universe.listed_equities() if self._directory_day != day else {}  # may download, so not while others wait for the lock
         with self._lock:
-            if self._directory_day != day:
+            if self._directory_day != day and caps:
                 book = {}
-                caps = universe.listed_equities()
                 rows = universe.latest_bhav()["rows"]
                 for key, r in rows.items():
                     s, series = key.split("|")
@@ -191,6 +196,35 @@ class Api:
         if not item:
             raise ValueError("That security is not trading on NSE")
         return item
+
+    def _soon(self, name: str, work, wait: float = 0.4):
+        """The newest answer of `work`, without ever holding up the screen: if it takes
+        longer than `wait` it carries on in the background, and the last answer is shown."""
+        with self._lock:
+            slot = self._answers.setdefault(name, {"thread": None, "known": False, "value": None, "error": None})
+            if slot["thread"] is None or not slot["thread"].is_alive():
+                def run():
+                    try:
+                        value, error = work(), None
+                    except KNOWN as exc:
+                        value, error = None, exc
+                    except Exception as exc:
+                        log.warning("%s: %s", name, type(exc).__name__, exc_info=True)
+                        value, error = None, RuntimeError("Something went wrong. The log file has the details")
+                    slot.update(known=True, value=value, error=error)
+                slot["thread"] = threading.Thread(target=run, daemon=True)
+                slot["thread"].start()
+            thread = slot["thread"]
+        thread.join(wait if slot["known"] else 3.0)
+        if slot["error"]:
+            raise slot["error"]
+        return slot["value"]
+
+    def _forget_account(self) -> None:
+        """Another account may be in use now, so never show the old one's money."""
+        self._live, self._live_at = {}, 0
+        with self._lock:
+            self._answers.pop("Zerodha account", None)
 
     def _live_account(self, force=False) -> dict:
         """Zerodha account, refreshed at most every 10 seconds."""
@@ -231,9 +265,12 @@ class Api:
         def real():
             if kite.connected():
                 for text in guard.protect_filled():
-                    self._notify(text, "bad" if any(x in text for x in ("FAILED", "NO STOP LOSS", "heck in Kite", "Place it in Kite")) else "good")
+                    bad = any(x in text for x in ("FAILED", "NO STOP LOSS", "heck in Kite", "Place it in Kite"))
+                    self._notify(text, "bad" if bad else "good")
+                    runner.tell("Real money: act now" if bad else "Real money", text, "bad" if bad else "good")
                 for text in guard.watch_exits():
                     self._notify(text, "bad")
+                    runner.tell("Real money: act now", text, "bad")  # the window may be closed
 
         def pretend():
             nonlocal caught_up
@@ -246,7 +283,10 @@ class Api:
             if paper.step(self._lookup):
                 for o in db.rows("SELECT * FROM orders WHERE done>? OR (done=? AND status!='PENDING') ORDER BY id DESC LIMIT 5", (before, before)):
                     if o["status"] == "FILLED":
-                        self._notify(f"TEST {o['side'].lower()} filled: {o['qty']:g} {o['symbol']} at ₹{o['fill']:,.2f}" + (f" ({o['note']})" if o["note"] != "Filled" else ""))
+                        text = f"TEST {o['side'].lower()} filled: {o['qty']:g} {o['symbol']} at {rupees(o['fill'], 2)}" + (f" ({o['note']})" if o["note"] != "Filled" else "")
+                        self._notify(text)
+                        if " hit" in o["note"]:
+                            runner.tell(f"TEST: {o['symbol']} was sold", text, "good" if (o["pnl"] or 0) > 0 else "warn")
                     elif o["status"] == "REJECTED":
                         self._notify(f"TEST order for {o['symbol']} rejected: {o['note']}", "bad")
 
@@ -260,8 +300,15 @@ class Api:
             if filled:
                 self._notify(f"Momentum: {filled} TEST order{'s' if filled > 1 else ''} done")
 
-        while not self._stop.wait(3):
-            for work in (real, pretend, monthly):  # real money first, and a fault in one never stops the others
+        last = 0.0
+        while not self._stop.wait(1):
+            # Pretend stops follow streamed prices every second. The rest costs requests, so every third.
+            whole = time.monotonic() - last >= 2.9
+            if whole:
+                last = time.monotonic()
+            elif not feeds.streaming():
+                continue
+            for work in (real, pretend, monthly) if whole else (pretend,):  # real money first, and a fault in one never stops the others
                 try:
                     work()
                 except Exception as exc:
@@ -269,11 +316,13 @@ class Api:
 
     def _start(self) -> None:
         paper.account()
+        feeds.start(self._stop)
         threading.Thread(target=self._warm, daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
         threading.Thread(target=movers.loop, args=(self._stop,), daemon=True).start()
         threading.Thread(target=scorecard.loop, args=(self._stop, self._notify), daemon=True).start()
         bot.start(self._stop, self._notify, self._owned)
+        runner.start(self._stop, self._lookup, lambda title, text: self._desktop(title, text))
 
     def _warm(self) -> None:
         try:
@@ -285,6 +334,21 @@ class Api:
 
     def _close(self) -> None:
         self._stop.set()
+
+    def _doing(self) -> str:
+        """The line in the menu of the icon beside the clock."""
+        return runner.doing()
+
+    def _unfinished(self) -> str:
+        """What would be left undone by quitting now, or ""."""
+        out = []
+        if n := len(store.plans(None, "approved")) if config.get("auto_on") else 0:
+            out.append(f"{n} trade{'s' if n > 1 else ''} you approved will not be sent")
+        if db.one("SELECT 1 FROM protect WHERE status IN ('sending','searching','waiting')"):
+            out.append("A real order may still fill, and its stop loss is only placed while Skymoney runs")
+        if scanner.job.snapshot()["running"]:
+            out.append("The work that is running now will be lost")
+        return ". ".join(out) + "." if out else ""
 
     def _connections(self) -> dict:
         token = vault.get("upstox_token")
@@ -305,28 +369,60 @@ class Api:
 
     @call
     def state(self, since=0):
-        feed = feeds.active()
-        found = feeds.quotes([indices.NIFTY, indices.SENSEX], 5 if feed.realtime else 90)
+        both = (("NIFTY 50", indices.NIFTY), ("SENSEX", indices.SENSEX))
+        self._soon("NSE's index file", lambda: indices.settled(indices.NIFTY, None))
+        found = feeds.quotes([i for _, i in both], 5 if feeds.active().realtime else 90, wait=False)
         feed = feeds.active()  # Upstox may have just taken over
         tick = found["^NSEI"].ts if "^NSEI" in found else 0
-        top = [(label, indices.settled(i, found.get(i["symbol"]))) for label, i in (("NIFTY 50", indices.NIFTY), ("SENSEX", indices.SENSEX))]
+        top = [(i["symbol"], label, indices.settled(i, found.get(i["symbol"]), look=False)) for label, i in both]
         with self._lock:
             fresh = [n for n in self._notices if n["id"] > int(since)]
         out = {"power": guard.power_on(), "halted": guard.halted(), **_market(found.get("^NSEI")), "feed": feed.name, "feed_short": feed.short, "feed_note": feeds.standby(),
                "tick_at": tick, "tick_age": time.time() - tick if tick else None, "feed_label": feed.label, "realtime": feed.realtime, "feed_error": feed.ready() or feeds.last_error, "job": scanner.job.snapshot(), "notices": fresh, "alarms": list(guard.alarms.items()), "score": dict(scorecard.board),
-               "scan_at": scanner.current.at, "momentum_at": momentum.changed, "backtest_at": scanner.last_backtest.get("at", 0), "review_at": scanner.last_review.get("at", 0), "movers_at": movers.board["at"], "connections": self._connections(),
-               "lists_at": self._lists_at, "fetch_at": scanner.last_fetch.get("at", 0), "indices": [
-                   {"label": label, "price": v[0] if v else None, "day": v[1] if v else None} for label, v in top]}
+               "scan_at": scanner.current.at, "momentum_at": momentum.changed, "backtest_at": scanner.last_backtest.get("at", 0), "review_at": scanner.last_review.get("at", 0), "movers_at": movers.board["at"], "checked_at": scanner.board["at"], "connections": self._connections(),
+               "auto": {"on": config.get("auto_on"), "mode": config.get("auto_mode"), "changed": store.changed, "unseen": store.unseen(), "waiting": len(store.plans(None, "waiting")), "real": execution.allowed(), "doing": runner.doing()},
+               "lists_at": self._lists_at, "fetch_at": scanner.last_fetch.get("at", 0), "stream": feeds.streaming(), "indices": [
+                   {"symbol": symbol, "label": label, "price": v[0] if v else None, "day": v[1] if v else None} for symbol, label, v in top]}
+        def power():
+            acct = self._live_account()
+            return {"cash": acct["funds"]["available"], "total": acct["total"], "pnl": None}
+
+        def test():
+            acct = paper.summary(self._lookup)
+            return {"cash": acct["available"], "total": acct["total"], "pnl": acct["pnl"]}
         try:
-            if guard.power_on():
-                acct = self._live_account()
-                out["money"] = {"cash": acct["funds"]["available"], "total": acct["total"], "pnl": None}
-            else:
-                acct = paper.summary(self._lookup)
-                out["money"] = {"cash": acct["available"], "total": acct["total"], "pnl": acct["pnl"]}
+            out["money"] = self._soon("Zerodha account", power) if out["power"] else self._soon("TEST account", test)
+            if out["money"] is None:
+                out["money_error"] = "Loading your account"
         except KNOWN as exc:
             out["money"], out["money_error"] = None, str(exc)
         return out
+
+    def _priced(self, symbol) -> dict | None:
+        """A share by symbol, or an index by name or ticker."""
+        name = str(symbol)[:60].lower()
+        found = next((i for i in indices.LIVE if name in (i["name"].lower(), i["symbol"].lower())), None)
+        return found or self._directory.get(symbol) or (self._lookup(symbol) if SYMBOL.match(str(symbol)) else None)
+
+    @call
+    def ticks(self, symbols):
+        """The newest known prices of what is on screen. Asked several times a second, so
+        it answers from memory: {symbol: [price, day change in %, when it traded]}."""
+        if not isinstance(symbols, list):
+            raise ValueError("Unknown symbols")
+        feed = feeds.active()
+        if not feed.realtime or feed.ready():
+            return {"stream": False, "prices": {}}
+        names = {s: i for s in ["^NSEI", *symbols[:150]] if isinstance(s, str) and (i := self._priced(s)) and i["kind"] in ("equity", "etf", "index")}
+        found = feeds.quotes(list({i["symbol"]: i for i in names.values()}.values()), 3.0 if feed.name != "upstox" or feed.room() > 700 else 12.0, wait=False)
+        out = {}
+        for name, i in names.items():
+            q = found.get(i["symbol"])
+            if q:
+                v = indices.settled(i, q, look=False) if i["kind"] == "index" else (q.price, 100 * (q.price / q.prev_close - 1) if q.prev_close else None)
+                out[name] = [v[0], v[1], q.ts]
+        nifty = found.get("^NSEI")
+        return {"stream": feeds.streaming(), "tick_at": nifty.ts if nifty else 0, "tick_age": time.time() - nifty.ts if nifty else None, "prices": out}
 
     # ---------- top performers, charts and news ----------
 
@@ -334,12 +430,25 @@ class Api:
     def movers(self, fresh=False):
         if fresh is True:
             movers.refresh()
-        out, seen = movers.view(), {r["symbol"]: r["action"] for r in scanner.current.rows}
+        out, seen = movers.view(), scanner.verdicts()
         for part in (out["today"], out["before"]):
             for side in ("up", "down") if part else ():
                 for r in part[side]:
-                    r["verdict"] = seen.get(r["symbol"])
-        return out
+                    r["verdict"], r["seen_in"] = seen.get(r["symbol"], (None, None))
+        return {**out, "checked": dict(scanner.board)}
+
+    @call
+    def analyse_movers(self):
+        """Analyse only the shares now shown in Top performers."""
+        shown, most, owned = movers.view(), config.get("movers_show"), self._owned()
+        names = [r["symbol"] for part in (shown["today"], shown["before"]) if part for side in ("up", "down") for r in part[side][:most]]
+        if not names:
+            raise ValueError("The lists are still empty. Try again in a moment")
+
+        def work():
+            scanner.scan_movers(names, owned)
+            threading.Thread(target=scanner.warm_ai, args=(True,), daemon=True).start()
+        return scanner.job.start("movers", work)
 
     @call
     def market_news(self):
@@ -470,16 +579,17 @@ class Api:
         return {"segment": s.segment, "at": s.at, "rows": s.rows, "day": s.panel.close.index[-1].date().isoformat() if s.panel is not None else None}
 
     @call
-    def detail(self, symbol):
-        return scanner.detail(_symbol(symbol))
+    def detail(self, symbol, on_board=False):
+        """`on_board`: the answer from Top performers, not the one from a section."""
+        return scanner.detail(_symbol(symbol), on_board is True)
 
     @call
-    def ask_ai(self, symbol):
-        return scanner.ask_ai(_symbol(symbol))
+    def ask_ai(self, symbol, on_board=False):
+        return scanner.ask_ai(_symbol(symbol), on_board is True)
 
     @call
-    def ai_ready(self, symbol):
-        return scanner.notes.get(_symbol(symbol))
+    def ai_ready(self, symbol, on_board=False):
+        return (scanner.board_notes if on_board is True else scanner.notes).get(_symbol(symbol))
 
     @call
     def models(self):
@@ -498,16 +608,22 @@ class Api:
 
     @call
     def quote(self, symbol):
-        item = self._item(symbol)
-        q = feeds.quotes([item]).get(symbol)
-        if not q:
-            return None
-        out = q.dict()
-        if q.bids and q.asks:  # who is leaning on the order book right now
-            b, a = sum(x[1] for x in q.bids), sum(x[1] for x in q.asks)
-            (bp, bq), (ap, aq) = q.bids[0], q.asks[0]
-            out.update(imbalance=(b - a) / (b + a), micro=(bp * aq + ap * bq) / (aq + bq), spread_bps=1e4 * (ap - bp) / ((ap + bp) / 2))
-        return out
+        item = self._priced(symbol)
+        if not item:
+            raise ValueError("That security is not trading on NSE")
+        q = feeds.quotes([item], 3.0, wait=False).get(item["symbol"])
+        return q.dict() if q else None
+
+    @call
+    def order_book(self, symbol, qty=None):
+        """Who is waiting to buy and sell. For reading, and never a reason to trade by itself."""
+        item, feed = self._item(symbol), feeds.active()
+        if item["kind"] not in ("equity", "etf"):
+            raise ValueError("Only shares and ETFs have an order book here")
+        qty = qty if isinstance(qty, (int, float)) and not isinstance(qty, bool) and 0 < qty <= 1e8 else None
+        q = feeds.quotes([item], 3.0, wait=False).get(symbol)
+        out = recorder.view(symbol, q, qty) if feed.realtime else {"ok": False, "why": "The free delayed prices have no order book. Connect Upstox in Settings, it is free", "bids": [], "asks": [], "at": 0}
+        return {**out, "price": q.price if q else None, "source": feed.short, "day": recorder.five(symbol) if out["ok"] else []}
 
     @call
     def size(self, symbol, price, stop, short=False):
@@ -613,6 +729,7 @@ class Api:
         if phrase != "RESET":
             raise ValueError("Type RESET to clear the TEST account")
         paper.reset()
+        store.drop("test", "The TEST account was reset")
 
     # ---------- the scorecard, which only keeps score ----------
 
@@ -679,6 +796,100 @@ class Api:
     def bot_remove(self, symbol):
         bot.remove(_symbol(symbol))
 
+    # ---------- the automation and the bell ----------
+
+    @call
+    def bell(self):
+        return {"rows": store.bell(), "plans": store.plans(None, "waiting"), "unseen": store.unseen()}
+
+    @call
+    def bell_seen(self):
+        store.seen()
+
+    @call
+    def automation(self):
+        now = clock.now()
+        day = market_days.next_session(now)
+        today = now.date().isoformat() if market_days.is_session(now.date()) else None
+        shown = [s for s in dict.fromkeys([today, day.isoformat()]) if s]
+        return {"on": config.get("auto_on"), "mode": config.get("auto_mode"), "doing": runner.doing(now), "least": proposals.LEAST_CASH, "next": day.isoformat(), "today": today,
+                "days": [{"session": s, "runs": {k: store.run(s, k) for k in ("research", "plans:test", "plans:power", "report")}, "plans": store.plans(s)} for s in shown],
+                "past": [r for r in store.runs(60) if r["session"] not in shown and r["stage"] in ("research", "report")][:20],
+                "real": {"allowed": execution.allowed(), "why": execution.real_problem(), "power": guard.power_on(), "can": self._allow_power},
+                "startup": {"can": desktop.can_start_with_windows(), "on": desktop.starts_with_windows()}}
+
+    @call
+    def automation_day(self, session):
+        """An earlier trading day, for looking back."""
+        session = datetime.strptime(str(session)[:10], "%Y-%m-%d").date().isoformat()
+        return {"session": session, "runs": {k: store.run(session, k) for k in ("research", "plans:test", "plans:power", "report")}, "plans": store.plans(session)}
+
+    @call
+    def automation_accounts(self):
+        """The cash in each account, for choosing where the automation works."""
+        out = {"least": proposals.LEAST_CASH, "test": {"cash": paper.available()}}
+        try:
+            out["power"] = {"cash": kite.funds()["available"]} if kite.connected() else {"error": "Zerodha is not signed in"}
+        except KNOWN as exc:
+            out["power"] = {"error": str(exc)}
+        return out
+
+    @call
+    def automation_set(self, on, mode=None):
+        if on is not True:
+            execution.allow(False)
+            config.update({"auto_on": False})
+            store.note("automation off")
+            return
+        if mode not in proposals.MODES:
+            raise ValueError("Choose TEST, POWER or both")
+        config.update({"auto_on": True, "auto_mode": mode})
+        store.note("automation on", mode=mode)
+
+    @call
+    def automation_decide(self, plan_id, version, yes):
+        """Approve or reject one trade. Only the version you were shown can be approved."""
+        if isinstance(version, bool) or not isinstance(version, (int, float)):
+            raise ValueError("Unknown trade")
+        return store.approve(str(plan_id), int(version)) if yes is True else store.reject(str(plan_id))
+
+    @call
+    def automation_real(self, on):
+        """The switch that lets approved real trades be sent. Off after every start."""
+        if on and not self._allow_power:
+            raise ValueError("Real trading only works in the desktop app")
+        execution.allow(on is True)
+
+    @call
+    def automation_run(self, stage):
+        """Start one stage by hand. The rules stay the same."""
+        now = clock.now()
+        if stage == "research":
+            return runner.start_research(runner.session_for(now, True))
+        if stage == "check":
+            if not config.get("auto_on"):
+                raise ValueError("Switch the automation on first")
+            if not store.plans(now.date().isoformat(), "approved"):
+                raise ValueError("There are no approved trades for today")
+            start, end = config.get("auto_enter"), config.get("auto_until")
+            if not market_days.at(now.date(), start) <= now < market_days.at(now.date(), end):
+                raise ValueError(f"Trades are only sent between {start} and {end}. You can change this in Settings")
+            execution.pass_over(self._lookup, runner.tell, now)
+            return
+        if stage == "report":
+            if not market_days.is_session(now.date()):
+                raise ValueError("NSE is closed today")
+            return runner.make_report(now.date().isoformat())
+        raise ValueError("Unknown stage")
+
+    @call
+    def automation_history(self, plan_id):
+        return store.history(str(plan_id))
+
+    @call
+    def start_with_windows(self, on):
+        desktop.start_with_windows(on is True)
+
     # ---------- POWER account ----------
 
     @call
@@ -686,7 +897,7 @@ class Api:
         if on and not self._allow_power:
             raise ValueError("Real trading only works in the desktop app")
         guard.set_power(on is True, str(phrase))
-        self._live_at = 0
+        self._forget_account()
 
     @call
     def halt(self):
@@ -695,13 +906,13 @@ class Api:
     @call
     def prepare_order(self, symbol, side, qty, kind, limit, product, stop, target, why=None, short=False):
         item = self._item(symbol)
-        q = feeds.quotes([item], 1.0).get(symbol)
+        q = feeds.quotes([item], 0).get(symbol)
         return guard.prepare(item, side, qty, kind, _price(limit), product, _price(stop), _price(target), q, holding.clean(why), short is True)
 
     @call
     def prepare_exits(self, symbol, stop, target, why=None):
         item = self._item(symbol)
-        return guard.prepare_exits(item, _price(stop), _price(target), feeds.quotes([item], 1.0).get(symbol), holding.clean(why))
+        return guard.prepare_exits(item, _price(stop), _price(target), feeds.quotes([item], 0).get(symbol), holding.clean(why))
 
     @call
     def confirm_order(self, ticket):
@@ -743,7 +954,7 @@ class Api:
         if "feed" in changes:
             feeds.reset()
         if "kite_plan" in changes:
-            self._live_at = 0
+            self._forget_account()
         return out
 
     @call
@@ -802,6 +1013,7 @@ class Api:
         if guard.power_on() and plan in kite._same_app(None):
             guard.set_power(False)
         kite.logout(plan)
+        self._forget_account()
 
     @call
     def kite_login(self, plan):

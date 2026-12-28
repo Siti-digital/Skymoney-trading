@@ -19,7 +19,27 @@ For AI reviews, start Ollama from Settings and pick a model (default `qwen3.5:4b
 The switch is at the top right. Skymoney always starts in TEST.
 
 - **TEST** trades with pretend money, ₹10,00,000 by default. Change the amount in Settings. Orders fill only during market hours, with Zerodha's charges and slippage taken off.
-- **POWER** uses your real Zerodha account. Every order needs your confirmation. Settings hold limits on order size, orders per day and daily loss, and there is a halt button.
+- **POWER** uses your real Zerodha account. Every order needs your confirmation, given at the order or by approving a suggested trade beforehand. Settings hold limits on order size, orders per day and daily loss, and there is a halt button.
+
+## Closing the window
+
+Closing the window does not stop Skymoney. It keeps running as an icon beside the Windows clock, so waiting orders, stop losses, the live bot and the automation go on. Click the icon to open it again. To stop everything, right-click the icon and choose **Quit Skymoney**. The computer must be on, awake and online.
+
+## Automation
+
+The switch is beside TEST and POWER, and it starts off. When you turn it on, choose TEST, POWER or both. An account with less than ₹2,000 in cash is left out until it has more.
+
+1. **9:00 pm.** It analyses the 500 biggest companies (100 large, 150 mid and 250 small caps), exactly as the Analyse button does. If the computer was off, it catches up later, at the latest before trading starts.
+2. **Suggestions.** At most three new trades a day in each account, plus sales of holdings that the engine would sell. The bell and a Windows notification tell you. The Automation page shows the reasons, risks, stop loss, target, quantity and the loss at the stop.
+3. **You decide.** Approve or reject each one, in the bell or on the page. What you do not approve is never traded.
+4. **9:30 am to 3:00 pm.** Each approved trade is checked again: price inside the approved range, cash, limits, and the order book. If something is wrong it waits, and if that does not change it is dropped for the day with the reason.
+5. **3:35 pm.** A report of what was done and not done. Positions stay open, with their stop loss and target.
+
+**Real money needs three things on the day itself:** POWER on, that day's Zerodha sign-in, and **Allow real orders** on the Automation page. That switch is off each time Skymoney starts. If one is missing, nothing is bought and the bell says so. Real orders are limit orders and go through the same checks as your own.
+
+An approval counts for one version of a trade on one day. If anything in it changes, it has to be approved again. If Zerodha's answer to an order is lost, Skymoney looks the order up and does not send it twice. The AI writes comments only: it cannot change a number, approve a trade or place an order.
+
+Whether these trades earn money is not known. They follow the same rules as the backtests below, with their weaknesses.
 
 ## Prices
 
@@ -28,8 +48,10 @@ Choose the source in Settings and switch whenever you like.
 | Source | Cost | Notes |
 |---|---|---|
 | Public | Free | About 15 minutes late. Works without an account. |
-| Upstox | Free | Live. Needs an Upstox account and an **Analytics Token** (read-only, lasts one year) from [Upstox developer apps](https://account.upstox.com/developer/apps), Analytics tab. |
+| Upstox | Free | Live: each price arrives by itself, usually in under half a second. Needs an Upstox account and an **Analytics Token** (read-only, lasts one year) from [Upstox developer apps](https://account.upstox.com/developer/apps), Analytics tab. |
 | Kite Connect | ₹500 a month | Live. If it stops, Upstox takes over and the top bar says so. |
+
+During market hours Upstox streams the shares and indices on your screen, up to 600 at once. If the stream breaks, Skymoney reconnects by itself and asks every few seconds meanwhile. The top bar turns to **Prices delayed** when NIFTY's latest price is over 12 seconds old, and to **Not updating** after a minute. The lists of a section show the last close until you press Analyse.
 
 ## Finding stocks
 
@@ -44,7 +66,7 @@ Settings has two switches: where prices come from, and which Zerodha app places 
 
 ## Real stop losses
 
-A real stop loss is an order that waits at Zerodha. When the price reaches the stop, Zerodha places a sale with a lowest price 3% below it. In shares that may move only 5% a day it is 1%, because Zerodha refuses prices outside the day's limits. A share that opens far below its stop can still jump past the order. Skymoney then shows a red warning until the shares are sold or protected again. It looks once when it starts and once a minute during market hours, and it needs to be open and signed in for that. It never sells by itself.
+A real stop loss is an order that waits at Zerodha. When the price reaches the stop, Zerodha places a sale with a lowest price 3% below it. In shares that may move only 5% a day it is 1%, because Zerodha refuses prices outside the day's limits. A share that opens far below its stop can still jump past the order. Skymoney then shows a red warning until the shares are sold or protected again. It looks once when it starts and once a minute during market hours, and it needs to be running and signed in for that. It never sells by itself.
 
 Stops set with an older version keep 1% of room until you change them.
 
@@ -79,8 +101,10 @@ The "hits target first" chances were checked on 88,499 plans from 2018 to 2026. 
 
 ## Screens worth knowing
 
-- **Top performers** lists the biggest risers and fallers of today and of the trading day before. The refresh time is set on that page, from 1 second to 1 hour, 5 minutes by default. It shows what has moved already, not what will.
+- **Top performers** lists the biggest risers and fallers of today and of the trading day before. **Analyse these** runs the engine on just those shares. The refresh time is set on that page, from 1 second to 1 hour, 5 minutes by default. It shows what has moved already, not what will.
 - **Charts** open for every instrument, from one day to ten years. Your entry, target, stop loss and waiting orders are drawn on them, and the last candle moves with live prices.
+- **Order book**, on the page of a share or ETF, shows the gap between buyers and sellers, how that compares with its usual size, the five best prices on each side and what your quantity would cost now. It needs live prices. It is **information only**; the automation uses it to wait for a better moment. [How it works](docs/market-microstructure.md).
+- **Fair value**, on the page of an analysed company, compares the price with a rough worth: the cash owners could take out in future, and what the market pays for similar companies. It says Undervalued, Fairly valued, Overvalued or Cannot say, and how fast profit must grow to deserve the price. It is **information only**: no verdict, vote, plan or order uses it, and in [a rough check over 2026](docs/experiments.md) it did not predict returns. The AI may explain it, and an explanation with a figure that was not given to it is dropped.
 - **Portfolio** shows the holding period behind each position, the one the engine advised, and the days gone and left. **Reanalyze** checks today whether waiting still pays, and can set a new period with its own stop and target. It says Sell when buy votes are below 35%, as the backtest does.
 - **Scorecard** writes down what the engine promised for the strongest Buys of every large, mid and small cap analysis, and follows each one on real prices to its end, bought or not. After 30 finished promises it compares the promised average with the real one. It says **Pause** when the gap is too wide for bad luck, or when an account falls 30% below its best, which happened on about 1 day in 100 in the tests. It gives advice only: it never blocks or places an order.
 
@@ -114,7 +138,7 @@ On the Backtest page, set Period to **Choose years** and pick any start and end 
 
 ### The live bot, signals only
 
-The Live bot page watches up to 40 shares and ETFs that you choose. While the market is open, it checks prices every 2 seconds and runs all 20 strategies once a minute, with the price so far as today's price.
+The Live bot page watches up to 40 shares and ETFs that you choose. While the market is open, it follows live prices and runs all 20 strategies once a minute, with the price so far as today's price.
 
 - **It only shows signals.** It never buys or sells anything, neither with real money nor in TEST. Acting on a signal is up to you.
 - **A signal changes only when a 15-minute candle closes.** Between two closes, the page shows which way the votes are leaning. Click a share to see how each strategy votes.
@@ -122,7 +146,7 @@ The Live bot page watches up to 40 shares and ETFs that you choose. While the ma
 - **Shares in your own portfolio** say Hold or Sell.
 - **Every change is written down** with its time, price and reason.
 - **The AI you chose in Settings comments** on a new Buy or Sell, at most 10 times a day. It cannot change anything. A cloud AI costs a little for each answer. Settings can switch this off.
-- It needs live prices (Upstox or Kite Connect) and an open app. If a stop or target was reached while the app was closed, the bot says so when it next starts.
+- It needs live prices (Upstox or Kite Connect) and a running app, open or beside the clock. If a stop or target was reached while the app was closed, the bot says so when it next starts.
 
 The signals have not been shown to earn anything. In a replay of 2025 and 2026 on 60 mid caps, the average Buy ended 0.2% lower, before costs, and 29 in 100 ended higher. [Test 7 in the diary](docs/experiments.md) has the details.
 
@@ -156,6 +180,8 @@ D:/ai-env/Scripts/python.exe tools/build_history.py
 - No local web server. During Zerodha sign-in only, a listener on this computer accepts one reply and closes.
 - Skymoney's own requests go only to a fixed list of market, news, broker and AI addresses, over HTTPS. An AI address is used only after you save a key for it. Yahoo prices and accounts come through the `yfinance` library, and Ollama is reached on this computer only.
 - Order confirmations work once and expire after 60 seconds.
+- Suggested trades are sealed when they are made. A trade whose saved details were changed afterwards is refused.
+- Only one part of the program can send real orders, and the automation goes through it as well.
 - The Linux file installs only packages that match stored checksums.
 
 ## Development

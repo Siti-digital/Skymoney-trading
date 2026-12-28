@@ -2,8 +2,9 @@
 
 Every POWER order needs two steps: `prepare` checks it and returns a ticket that
 describes exactly what will happen, and `confirm` spends that ticket once, within
-a minute. No other code path reaches Zerodha's order endpoints, and nothing the
-AI or a scan produces can confirm a ticket.
+a minute. No other code path reaches Zerodha's order endpoints. A ticket is confirmed
+by you on the screen, or by automation/execution.py for a trade you approved one by
+one, while its own real-money switch is on. The AI and the scans can do neither.
 
 Intraday positions are watched rather than trusted: every few seconds the open
 quantity is compared with the orders waiting to close it, and anything that could
@@ -20,6 +21,7 @@ import time
 
 from .. import clock, config, db
 from ..analysis.plan import tick
+from ..money import rupees
 from . import kite
 from .costs import charges
 
@@ -28,6 +30,7 @@ _lock = threading.Lock()
 _tickets: dict[str, dict] = {}
 _power = False
 _halted = False
+turn = 0  # changes whenever POWER is switched, so that nothing allowed before still counts after
 _protecting = threading.Lock()
 _first_pass = True
 _misses: dict[str, int] = {}  # what went wrong on consecutive passes, so that one hiccup is not shouted
@@ -47,6 +50,10 @@ class GuardError(Exception):
         self.url = url
 
 
+class Unsure(GuardError):
+    """The order may or may not have reached Zerodha. It must never simply be sent again."""
+
+
 def power_on() -> bool:
     return _power
 
@@ -57,7 +64,7 @@ def halted() -> bool:
 
 def set_power(on: bool, phrase: str = "") -> None:
     """The app always starts in TEST. Turning POWER on takes a typed word."""
-    global _power, _halted
+    global _power, _halted, turn
     if on:
         if phrase != "POWER":
             raise GuardError("Type POWER to switch on real trading")
@@ -67,6 +74,7 @@ def set_power(on: bool, phrase: str = "") -> None:
         _halted = False
     with _lock:
         _power = on
+        turn += 1
         _tickets.clear()
     db.log_live("mode", {"power": on})
 
@@ -131,20 +139,21 @@ def _closable(symbol: str, side: str) -> tuple[int, int]:
 def _check_entry(value: float) -> None:
     """Limits on opening a position. Closing one is never limited."""
     if value > config.get("power_max_order"):
-        raise GuardError(f"Order value ₹{value:,.0f} is above your limit of ₹{config.get('power_max_order'):,.0f} (Settings)")
+        raise GuardError(f"Order value {rupees(value)} is above your limit of {rupees(config.get('power_max_order'))} (Settings)")
     if _today_orders() >= config.get("power_max_daily_orders"):
         raise GuardError("You have reached your daily order limit (Settings)")
     if kite.day_pnl() <= -config.get("power_max_daily_loss"):
         raise GuardError("You have reached your daily loss limit. No new positions today")
     cash = kite.funds()["available"]
     if value * 1.003 > cash:
-        raise GuardError(f"Not enough funds: ₹{cash:,.0f} available")
+        raise GuardError(f"Not enough funds: {rupees(cash)} available")
 
 
 def prepare(item: dict, side: str, qty: int, order_type: str, limit: float | None, product: str, stop: float | None, target: float | None,
-            quote, plan: dict | None = None, short: bool = False) -> dict:
+            quote, plan: dict | None = None, short: bool = False, auto: bool = False) -> dict:
     """`short` sells shares you do not own, for the same day only. Buying a share that
-    is sold short always buys it back, whatever product the screen asked for."""
+    is sold short always buys it back, whatever product the screen asked for. `auto`
+    is the automation asking: its ticket leaves the one on your screen alone."""
     _require_power(not short)  # a buy may be closing a short: that is checked again below
     if item["kind"] == "mf":
         raise GuardError("Zerodha's API cannot buy mutual funds. Use Coin for this one")
@@ -221,11 +230,12 @@ def prepare(item: dict, side: str, qty: int, order_type: str, limit: float | Non
         stop = target = None
     order = {"symbol": item["symbol"], "tradingsymbol": symbol, "isin": item.get("isin", ""), "side": side, "qty": qty, "type": order_type, "room": _room(quote, item),
              "price": limit, "product": product, "stop": stop, "target": target, "amo": not session, "tick": inst["tick"], "short": short, "cover": cover,
-             "edge": upper if short else lower, "tag": EXIT_TAG if cover or side == "SELL" and not short else "skymoney" + secrets.token_hex(5), "plan": None if short or cover else plan}
+             "edge": upper if short else lower, "tag": EXIT_TAG if cover or side == "SELL" and not short and product == "MIS" else "skymoney" + secrets.token_hex(5), "plan": None if short or cover else plan}
     ticket = secrets.token_urlsafe(24)
     with _lock:
-        _tickets.clear()  # one live ticket at a time
-        _tickets[ticket] = {"order": order, "until": time.monotonic() + TICKET_LIFE}
+        for old in [k for k, t in _tickets.items() if t["auto"] == auto]:  # one live ticket at a time
+            del _tickets[old]
+        _tickets[ticket] = {"order": order, "until": time.monotonic() + TICKET_LIFE, "auto": auto}
     return {"ticket": ticket, "seconds": TICKET_LIFE, **order, "name": item["name"], "ref": ref, "value": round(value, 2),
             "fees": charges(item["kind"], side, product, value), "at_risk": round(abs(price - stop) * qty, 2) if stop else None,
             "exit_note": _exit_note(order)}
@@ -254,8 +264,9 @@ def prepare_exits(item: dict, stop: float | None, target: float | None, quote, p
              "gtt": found[0]["id"] if found else None, "plan": plan}
     ticket = secrets.token_urlsafe(24)
     with _lock:
-        _tickets.clear()
-        _tickets[ticket] = {"order": order, "until": time.monotonic() + TICKET_LIFE}
+        for k in [k for k, t in _tickets.items() if not t["auto"]]:
+            del _tickets[k]
+        _tickets[ticket] = {"order": order, "until": time.monotonic() + TICKET_LIFE, "auto": False}
     old = found[0]["triggers"] if found else [None, None]
     return {"ticket": ticket, "seconds": TICKET_LIFE, **order, "name": item["name"], "ref": price, "exit_note": f"If the stop is reached, the shares sell at the best price down to {order['room']:.0%} below it.", "old_stop": old[0], "old_target": old[1]}
 
@@ -328,21 +339,29 @@ def confirm(ticket: str) -> dict:
     if closing and o["product"] == "MIS" and o["qty"] > _closable(o["tradingsymbol"], o["side"])[1]:
         raise GuardError("This position changed since the preview: its stop loss may have closed it. Look at your portfolio, then review again")
     db.log_live("order", o)
+    if not closing:  # written down before it is sent: a crash right now must not leave it without a stop loss
+        _await(o["tag"], o, "sending")
     try:
         order_id = kite.place_order(o["tradingsymbol"], o["side"], o["qty"], o["type"], o["product"], o["price"], amo=o["amo"], tag=o["tag"])
-    except kite.KiteError as exc:
-        db.log_live("order_failed", {"symbol": o["symbol"], "message": str(exc), "unknown": exc.unknown})
-        if exc.status == 428:
-            raise GuardError("CDSL needs your approval before these shares can be sold", kite.authorise_url(o["isin"], o["qty"])) from None
-        if exc.unknown:
+    except Exception as exc:
+        unknown = exc.unknown if isinstance(exc, kite.KiteError) else True  # an answer we cannot read says nothing
+        db.log_live("order_failed", {"symbol": o["symbol"], "message": str(exc) if isinstance(exc, kite.KiteError) else type(exc).__name__, "unknown": unknown})
+        if unknown:
             if not closing:  # it may still fill, so look for it by its tag and guard it
                 _await(o["tag"], o, "searching")
-            raise GuardError("No clear answer from Zerodha. The order MAY have gone through: check your order book before trying again") from None
+            raise Unsure("No clear answer from Zerodha. The order MAY have gone through: check your order book before trying again") from None
+        if not closing:
+            with db.tx() as c:
+                c.execute("DELETE FROM protect WHERE order_id=?", (o["tag"],))
+        if exc.status == 428:
+            raise GuardError("CDSL needs your approval before these shares can be sold", kite.authorise_url(o["isin"], o["qty"])) from None
         raise GuardError(f"Zerodha refused the order: {exc}") from None
+    if not closing:
+        with db.tx() as c:
+            c.execute("DELETE FROM protect WHERE order_id=?", (o["tag"],))
+            _await(order_id, o, "waiting")
     if o["side"] == "BUY" and not o["cover"]:
         remember(o["symbol"], o["plan"])
-    if not closing:
-        _await(order_id, o, "waiting")
     return {"order_id": order_id, "amo": o["amo"]}
 
 
@@ -362,6 +381,13 @@ def protect_filled() -> list[str]:
             for row in db.rows("SELECT * FROM protect WHERE status='placing'"):
                 _mark(row["order_id"], "unclear")
                 notes.append(f"{json.loads(row['body'])['symbol']}: check in Kite whether its stop loss exists. Skymoney closed while placing it")
+            midnight = clock.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+            for row in db.rows("SELECT * FROM protect WHERE status='sending'"):  # or while sending the order itself
+                if row["at"] >= midnight:
+                    _await(row["order_id"], json.loads(row["body"]), "searching")
+                else:  # Zerodha's order book only goes back to this morning
+                    _mark(row["order_id"], "unclear")
+                    notes.append(f"{json.loads(row['body'])['symbol']}: Skymoney closed while sending this order on an earlier day. Check in Kite whether it went through and has a stop loss")
         if db.one("SELECT 1 FROM protect WHERE status='searching'") and kite.connected():
             _search(notes)
         waiting = db.rows("SELECT * FROM protect WHERE status='waiting'")
@@ -536,7 +562,7 @@ def watch_exits() -> list[str]:
         elif not fired["order_id"]:
             bad[key] = f"{name}: the {fired['what']} was reached, but Zerodha REFUSED the sale. {fired['why'].rstrip('.') + '. ' if fired['why'] else ''}{left}"
         elif o and o["status"] not in FINAL:
-            waiting[key] = f"{name}: the {fired['what']} was reached, but {_left(o)} shares are NOT SOLD. The order waits for ₹{fired['price']:,.2f} or more. Open Kite and sell at today's price"
+            waiting[key] = f"{name}: the {fired['what']} was reached, but {_left(o)} shares are NOT SOLD. The order waits for {rupees(fired['price'], 2)} or more. Open Kite and sell at today's price"
         else:
             bad[key] = f"{name}: the {fired['what']} was reached, but the sale did not go through. {left}"
     for k, o in book.items():  # the stop of a day trade waits as an ordinary limit order once it has fired

@@ -13,7 +13,9 @@ def sandbox(tmp_path, monkeypatch):
     """Every test gets an empty account and no way to reach the internet."""
     monkeypatch.setenv("SKYMONEY_HOME", str(tmp_path))
     from skymoney import config, db, net, vault
+    from skymoney.data import universe
     config._cache = None
+    universe._looking[:] = [-1e9, None]
     db.close()
     vault._memory.clear()
     monkeypatch.setattr(vault, "_backend", lambda: None)
@@ -21,6 +23,7 @@ def sandbox(tmp_path, monkeypatch):
     def offline(*a, **k):
         raise AssertionError("A test tried to use the network")
     monkeypatch.setattr(net, "_session", offline)
+    monkeypatch.setattr(net, "race", offline)
     yield
     db.close()
 
