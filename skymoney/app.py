@@ -1,5 +1,6 @@
 """The desktop window. The page is handed to the window as text, so there is no
-local web server for other programs or websites to talk to."""
+local web server for other programs or websites to talk to. Closing it leaves the
+program running behind an icon beside the clock (desktop.py)."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import secrets
 import sys
 from logging.handlers import RotatingFileHandler
 
-from . import APP_NAME
+from . import APP_NAME, desktop
 from .paths import data_dir, resource
 
 
@@ -20,7 +21,7 @@ def page(extra_head: str = "", connect: str = "'none'") -> str:
     policy = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src data:; connect-src {connect}; "
               "base-uri 'none'; form-action 'none'")
     return (read("index.html").replace("{{policy}}", policy).replace("{{style}}", read("app.css")).replace("{{head}}", extra_head)
-            .replace("{{script}}", read("charts.js") + "\n" + read("app.js")).replace("{{nonce}}", nonce))
+            .replace("{{script}}", "\n".join(map(read, ("charts.js", "automation.js", "app.js")))).replace("{{nonce}}", nonce))
 
 
 def setup_logging() -> None:
@@ -70,7 +71,9 @@ def main() -> int:
     if sys.stdout is None:  # windowed .exe has no console
         sys.stdout = sys.stderr = open(os.devnull, "w")
     setup_logging()
-    lock = single_instance()
+    lock, hidden = single_instance(), desktop.HIDDEN in sys.argv
+    if lock is None and (hidden or desktop.wake()):  # the running copy comes to the front
+        return 0
     import webview
 
     from .api import Api
@@ -81,13 +84,17 @@ def main() -> int:
         return 1
     webview.settings["ALLOW_DOWNLOADS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
-    api = Api()
-    window = webview.create_window(APP_NAME, html=page(), js_api=api, width=1480, height=900, min_size=(1100, 680), background_color="#0b0d0d")
+    api, testing = Api(), "--self-test" in sys.argv
+    window = webview.create_window(APP_NAME, html=page(), js_api=api, width=1480, height=900, min_size=(1100, 680), background_color="#0b0d0d",
+                                   hidden=hidden and desktop.WINDOWS and not testing)
     without_eval(window)
     window.events.closed += api._close
-    if "--self-test" in sys.argv:
+    if testing:
         from .selftest import attach
         attach(window)
+    elif icon := desktop.tray(window, api._doing, api._unfinished):
+        api._desktop = icon.notify
+        desktop.listen(api._stop, icon.show)
     api._start()
     webview.start(private_mode=True, gui="qt" if sys.platform.startswith("linux") else None)
     return 0

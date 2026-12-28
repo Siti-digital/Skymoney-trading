@@ -12,7 +12,7 @@ from datetime import date, timedelta
 import pandas as pd
 
 from . import backtest, brain, clock, config, db, scorecard
-from .analysis import ensemble, fundamentals, income, plan, trend
+from .analysis import ensemble, fundamentals, income, plan, trend, value
 from .broker.costs import round_trip
 from .data import feeds, funds, news, past, prices, universe
 
@@ -20,6 +20,7 @@ log = logging.getLogger("skymoney")
 
 TYPICAL_TRADE = 50_000.0
 FORMER_AGE = 30 * 86400.0  # companies that left a group only teach the strategies, so month-old prices will do
+BIG_MOVE = 5.0  # %, a move today that the votes, made from closing prices, cannot know about
 WHOLE = {"large": 100, "mid": 150, "small": 250}  # companies a section learns from, as in the diary's tests
 LESSON_AGE = 7 * 86400.0
 TOP = backtest.Rules.max_positions  # BUYs marked as the strongest in a section
@@ -101,6 +102,9 @@ last_backtest: dict = {}
 last_fetch: dict = {}
 last_review: dict = {}  # the newest Reanalyze of the portfolio
 notes: dict[str, dict] = {}  # AI answers by symbol
+beside: dict[str, tuple[dict, Scan]] = {}  # the Top performers analysed last: each row, and the scan it came from
+board: dict = {"at": 0.0, "missed": []}  # when that was, and which shares no section could judge
+board_notes: dict[str, dict] = {}  # AI answers about those
 
 
 def cost_of(kind: str, product="CNC") -> float:
@@ -124,7 +128,15 @@ def fetch_market() -> None:
 
 
 def scan(segment: str, count: int, sector: str, owned: dict[str, dict], symbol: str = "") -> None:
-    """Analyse the top `count` of a section, or one `symbol` among its neighbours."""
+    """Analyse the top `count` of a section, or one `symbol` among its neighbours, and show it."""
+    s = build(segment, count, sector, owned, symbol)
+    global current
+    current = s
+    notes.clear()
+
+
+def build(segment: str, count: int, sector: str, owned: dict[str, dict], symbol: str = "") -> Scan:
+    """The same analysis, without changing what is on the screen."""
     job.say("Choosing the companies" if segment != "mf" else "Ranking funds against their categories")
     items = universe.around(segment, symbol) if symbol else universe.pick(segment, count, sector)[0]
     if not items:
@@ -139,9 +151,39 @@ def scan(segment: str, count: int, sector: str, owned: dict[str, dict], symbol: 
     else:
         _scan_market(items, s, owned, count, sector, bool(symbol))
     s.at = time.time()
-    global current
-    current = s
-    notes.clear()
+    return s
+
+
+def scan_movers(symbols: list[str], owned: dict[str, dict]) -> None:
+    """Analyse only the shares in Top performers. Votes compare shares with each other, and
+    big movers alone would be a strange crowd to compare with, so each is judged among the
+    companies nearest it in size. The strategies' track records come from its whole section."""
+    job.say("Finding where each share belongs")
+    homes: dict[str, list[str]] = {}
+    for symbol in dict.fromkeys(symbols):
+        if home := _home(symbol):
+            homes.setdefault(home, []).append(symbol)
+    if not homes:
+        raise RuntimeError("None of these shares belongs to a section the engine can judge")
+    found: dict[str, tuple[dict, Scan]] = {}
+    for seg, mine in homes.items():
+        near = max(8, min(30, 240 // len(mine)))  # many shares bring many neighbours, so fewer each will do
+        items = list({i["symbol"]: i for symbol in mine for i in universe.around(seg, symbol, near)}.values())
+        s = Scan()
+        s.segment, s.items = seg, {i["symbol"]: i for i in items}
+        _scan_market(items, s, owned, 0, "", True, set(mine))
+        s.at = time.time()
+        found |= {r["symbol"]: (r, s) for r in s.rows}
+    beside.clear()
+    beside.update(found)
+    board_notes.clear()
+    board.update(at=time.time(), missed=[x for x in dict.fromkeys(symbols) if x not in found])
+
+
+def verdicts() -> dict[str, tuple[str, str]]:
+    """{symbol: (the newest verdict, where it came from)}: "board" for Top performers, "section" for a section."""
+    out = {r["symbol"]: (r["action"], "section") for r in current.rows}
+    return out | {k: (r["action"], "board") for k, (r, s) in beside.items() if k not in out or s.at > current.at}
 
 
 def _past_groups(segment: str, count: int, sector: str) -> list | None:
@@ -197,13 +239,19 @@ def _keep_lesson(segment: str, p: prices.Panel, sig) -> dict:
     return out
 
 
-def _scan_market(items, s: Scan, owned, count: int, sector: str, alone: bool) -> None:
+def _scan_market(items, s: Scan, owned, count: int, sector: str, alone: bool, only: set[str] | None = None) -> None:
+    """`alone`: these few are not a whole section. `only`: judge just these, the rest is their company."""
     s.lesson = lesson(s.segment) if alone else None
     s.panel = _load_group([i["symbol"] for i in items], None if alone else _past_groups(s.segment, count, sector))
-    items = [i for i in items if i["symbol"] in s.panel.close.columns and pd.notna(s.panel.close[i["symbol"]].iloc[-1])]
+    items = [i for i in items if i["symbol"] in s.panel.close.columns and pd.notna(s.panel.close[i["symbol"]].iloc[-1]) and (not only or i["symbol"] in only)]
+    if not items:
+        if only:
+            return
+        raise RuntimeError("No prices arrived for these companies. Try again in a moment")
     if s.segment != "etf":
         job.say("Reading company accounts")
         s.health = fundamentals.assess_many(items, job.tick)
+        value.forget()
         learned = {}
         for i in items:  # NSE leaves many new and tiny companies unclassified
             if i["sector"] == "Unclassified" and s.health[i["symbol"]].get("sector"):
@@ -293,6 +341,8 @@ def _row(s: Scan, item: dict, quotes, navs, own) -> dict:
         warnings.append(f"Only {len(f)} days of trading history: signals are weak evidence")
     if item["series"] == "BE":
         warnings.append("Trade-to-trade stock: intraday is not allowed")
+    if f.index[-1].date() < clock.now().date() and abs(moved := 100 * (price / float(f["close"].iloc[-1]) - 1)) >= BIG_MOVE:
+        warnings.append(f"It {'rose' if moved > 0 else 'fell'} {abs(moved):.0f}% after the last closing price the votes know. Analyse it again once that day's close is out, by about 7 pm")
     if turnover < 2e7:
         warnings.append("Thin trading: large orders will move the price")
     buy, sell = ensemble.split_votes(bull, bear)
@@ -412,6 +462,13 @@ def find_row(symbol: str) -> dict | None:
     return next((r for r in current.rows if r["symbol"] == symbol), None)
 
 
+def _find(symbol: str, on_board: bool = False) -> tuple[dict | None, Scan]:
+    """A share's row and the scan behind it, from Top performers or from the section on screen."""
+    if on_board and symbol in beside:
+        return beside[symbol]
+    return find_row(symbol), current
+
+
 def _facts(row: dict, s: Scan | None = None) -> dict:
     """What the AI sees: public market facts, never your holdings or balance."""
     s, symbol = s or current, row["symbol"]
@@ -423,8 +480,20 @@ def _facts(row: dict, s: Scan | None = None) -> dict:
             "accounts": {m[0]: f"{m[1]}{m[2]}" for m in h.get("metrics", []) if m[1] is not None}, "warnings": row["warnings"],
             "strategies": {v["label"]: v["score"] for v in ensemble.votes(s.signals, symbol) if v["score"] is not None and abs(v["score"]) > 0.3},
             "plan": {k: row["plan"][k] for k in ("label", "entry", "stop", "target", "rr", "days")} if row["plan"] else None,
-            **signal, "news_word_count_tone": row["news"]["word"],
+            **({"fair_value": value.brief(v)} if (v := fair_value(row, s)) else {}), **signal, "news_word_count_tone": row["news"]["word"],
             "headlines": [f"{n['date']}: {n['title']}" for n in _headlines(row, s)[:8]]}
+
+
+def fair_value(row: dict, s: Scan | None = None) -> dict | None:
+    """What the company may be worth. For reading only: no vote, plan or signal uses it."""
+    item = (s or current).items.get(row["symbol"])
+    if row["kind"] != "equity" or not item:
+        return None
+    try:
+        return value.assess(row["symbol"], db.cache_get(f"fund:{row['symbol']}", 60 * 86400), row["price"], item.get("mcap") or 0.0, item["close"])
+    except Exception as exc:  # odd accounts must never cost you the rest of the page
+        log.warning("Fair value: %s", type(exc).__name__, exc_info=True)
+        return None
 
 
 def _headlines(row: dict, s: Scan | None = None) -> list[dict]:
@@ -450,13 +519,14 @@ def _all_plans(symbol: str, s: Scan | None = None, row: dict | None = None) -> d
     return s.plans[symbol]
 
 
-def ask_ai(symbol: str) -> dict:
-    row = find_row(symbol)
-    if not row or not current.signals:
+def ask_ai(symbol: str, on_board: bool = False) -> dict:
+    row, s = _find(symbol, on_board)
+    kept = board_notes if on_board else notes
+    if not row or not s.signals:
         raise brain.BrainError("Scan this section first")
-    if symbol not in notes:
-        notes[symbol] = opinion(row, current)
-    return notes[symbol]
+    if symbol not in kept:
+        kept[symbol] = opinion(row, s)
+    return kept[symbol]
 
 
 def opinion(row: dict, s: Scan) -> dict:
@@ -491,37 +561,39 @@ def opinion(row: dict, s: Scan) -> dict:
     return out
 
 
-def warm_ai() -> None:
+def warm_ai(on_board: bool = False) -> None:
     """After a scan, prepare the AI view for the strongest few in the background."""
-    n, stamp = config.get("ai_auto_top"), current.at
-    if not config.get("ai_enabled") or not n or not current.signals:
+    n, newest = config.get("ai_auto_top"), lambda: board["at"] if on_board else current.at
+    rows, stamp = sorted((r for r, _ in beside.values()), key=lambda r: -r["buy"]) if on_board else current.rows if current.signals else [], newest()
+    if not config.get("ai_enabled") or not n:
         return
-    for row in [r for r in current.rows if r["action"] in ("BUY", "SELL", "PART SELL", "ADD")][:n]:
-        if current.at != stamp:
+    for row in [r for r in rows if r["action"] in ("BUY", "SELL", "PART SELL", "ADD")][:n]:
+        if newest() != stamp:
             return
         try:
-            ask_ai(row["symbol"])
+            ask_ai(row["symbol"], on_board)
         except brain.BrainError:
             return
 
 
-def detail(symbol: str) -> dict:
-    row = find_row(symbol)
+def detail(symbol: str, on_board: bool = False) -> dict:
+    row, s = _find(symbol, on_board)
     if not row:
         raise ValueError("Scan this section first")
-    out = {"row": row, "ai": notes.get(symbol)}
-    if current.panel is not None and symbol in current.panel.close.columns:
-        f = current.panel.frame(symbol).iloc[-260:]
+    out = {"row": row, "ai": (board_notes if on_board else notes).get(symbol), "board": on_board and symbol in beside}
+    if s.panel is not None and symbol in s.panel.close.columns:
+        f = s.panel.frame(symbol).iloc[-260:]
         out["candles"] = [[d.date().isoformat(), *(round(float(x), 2) for x in v[:4]), int(v[4])] for d, v in zip(f.index, f.to_numpy())]
-    if current.signals:
-        f = current.panel.frame(symbol)
-        out["votes"] = ensemble.votes(current.signals, symbol)
+    if s.signals:
+        f = s.panel.frame(symbol)
+        out["votes"] = ensemble.votes(s.signals, symbol)
         out["zones"] = plan.levels(f, row["price"])
-        out["health"] = current.health.get(symbol)
-        edge = current.calib.lookup(float(current.signals.composite[symbol].fillna(0).iloc[-1]))
+        out["health"] = s.health.get(symbol)
+        out["value"] = fair_value(row, s)
+        edge = s.calib.lookup(float(s.signals.composite[symbol].fillna(0).iloc[-1]))
         out["edge"] = {"hit": round(100 * edge["hit"], 1), "base": round(100 * edge["base"], 1), "mean": round(100 * edge["mean"], 2), "samples": edge["samples"]}
-        out["plans"] = _all_plans(symbol)
-        out["news"] = _headlines(row)[:12]
+        out["plans"] = _all_plans(symbol, s, row)
+        out["news"] = _headlines(row, s)[:12]
     return out
 
 
@@ -533,6 +605,13 @@ def _home(symbol: str) -> str | None:
 
 def reanalyze(held: list[dict]) -> None:
     """Judge every share held against its neighbours, with today's prices."""
+    out = review(held)
+    last_review.clear()
+    last_review.update(at=time.time(), rows=out)
+
+
+def review(held: list[dict]) -> list[dict]:
+    """The same check, without changing what is on the screen."""
     job.say("Finding where each holding belongs")
     groups: dict[str, list[dict]] = {}
     for h in held:
@@ -552,9 +631,7 @@ def reanalyze(held: list[dict]) -> None:
         quotes = feeds.quotes([names[h["symbol"]] for h in mine])
         for h in mine:
             out.append(_review(s, h, quotes) if h["symbol"] in s.panel.close else {"symbol": h["symbol"], "verdict": "", "why": "No price history to judge it by"})
-    out += [{"symbol": h["symbol"], "verdict": "", "why": "Only shares and ETFs can be reanalyzed"} for h in held if h["symbol"] not in {r["symbol"] for r in out}]
-    last_review.clear()
-    last_review.update(at=time.time(), rows=out)
+    return out + [{"symbol": h["symbol"], "verdict": "", "why": "Only shares and ETFs can be reanalyzed"} for h in held if h["symbol"] not in {r["symbol"] for r in out}]
 
 
 def _review(s: Scan, h: dict, quotes) -> dict:
@@ -589,7 +666,7 @@ def _review(s: Scan, h: dict, quotes) -> dict:
         verdict, why = "change", f"{reason}. " + (f"{best['label']} is the usual hold for {universe.SEGMENTS[s.segment].lower()}s, and it still pays on average" if usual else f"{best['label']} looks best from today's price")
     else:
         verdict, why = "sell", "No holding period has a positive average result from today's price"
-    return out | {"verdict": verdict, "why": why, "now": now, "left": left, "buy": buy, "sell": sell, "health": health["verdict"], "news": mood, "best": best["style"] if best and verdict != "sell" else None,
+    return out | {"verdict": verdict, "why": why, "now": now, "left": left, "buy": buy, "sell": sell, "health": health["verdict"], "news": mood, "atr": round(plan.atr_last(f), 2), "best": best["style"] if best and verdict != "sell" else None,
                   "options": [plans[k] for k in plan.PERIODS if k in plans], "sim": futures}
 
 

@@ -211,7 +211,9 @@ def test_a_late_file_is_looked_for_again(nse):
     files["25122026"] = "25-Dec-2026"  # it was an ordinary day after all, and the real file came later
     with db.tx() as c:
         c.execute("UPDATE cache SET at=at-2000 WHERE key LIKE 'nse_file:%'")
-    assert universe.latest_bhav()["day"] == "2026-12-25"
+    assert universe.latest_bhav()["day"] == "2026-12-24"  # answers at once with the old file
+    universe._looking[1].join(5)
+    assert universe.latest_bhav()["day"] == "2026-12-25"  # and has the new one a moment later
     assert universe.market_caps() == {"INFY": 5000.0}  # the size file is later still
     count = len(asked)
     with db.tx() as c:

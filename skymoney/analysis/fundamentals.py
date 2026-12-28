@@ -34,11 +34,17 @@ def _scale(x, bad, good):
     return None if x is None else min(1.0, max(0.0, (x - bad) / (good - bad)))
 
 
+def _odd(facts: dict) -> bool:
+    """Saved before currencies were noted, and the profit is not in the currency of the share price?"""
+    i, profit = facts["info"], _at(facts["profit"], 0)
+    return "currency" not in facts and bool(profit and profit > 0 and i.get("marketCap") and i.get("trailingPE") and i["marketCap"] / i["trailingPE"] / profit > 20)
+
+
 def fetch(symbol: str) -> dict | None:
     """Raw facts for one company, kept for a week: accounts change quarterly."""
     key = f"fund:{symbol}"
     found = db.cache_get(key, 7 * 86400)
-    if found is not None:
+    if found is not None and not (found and _odd(found)):
         return found or None
     import yfinance as yf
     try:
@@ -61,6 +67,7 @@ def fetch(symbol: str) -> dict | None:
               "heldPercentInstitutions", "dividendYield", "revenueGrowth", "earningsGrowth", "beta", "operatingMargins", "enterpriseToEbitda")
     facts = {
         "info": {k: info.get(k) if isinstance(info.get(k), str) else _finite(info.get(k)) for k in wanted},
+        "currency": str(info.get("financialCurrency") or "INR")[:3], "ttm": _finite(info.get("netIncomeToCommon")),
         "years": [str(c)[:10] for c in getattr(income, "columns", [])],
         "sales": line(income, "Total Revenue", "Operating Revenue"), "ebit": line(income, "EBIT", "Operating Income", "Pretax Income"),
         "profit": line(income, "Net Income", "Net Income Common Stockholders"), "interest": line(income, "Interest Expense"),

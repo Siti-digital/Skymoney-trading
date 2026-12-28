@@ -141,11 +141,12 @@ def nifty_bar(day: date) -> list[float] | None:
 _memo: tuple = (0.0, None)
 
 
-def settled(item: dict, q) -> tuple[float, float | None, str] | None:
+def settled(item: dict, q, look: bool = True) -> tuple[float, float | None, str] | None:
     """Value, day change and time of an index. NSE's official close replaces the
-    feed's last tick once it is out, and corrects the feed's previous close."""
+    feed's last tick once it is out, and corrects the feed's previous close.
+    Without `look` it uses only what is already known, and never waits."""
     global _memo
-    if time.time() - _memo[0] > 60:
+    if look and time.time() - _memo[0] > 60:
         try:
             daily = _daily()
             _memo = (time.time(), (daily["day"], {n.lower(): r for n, r in daily["rows"].items()}))

@@ -43,6 +43,22 @@ SPEC: dict[str, tuple] = {
     "bot_on": (False,),  # the live bot, which only shows signals
     "bot_ai": (True,),  # ask the AI about a new BUY or SELL
     "kite_callback_port": (5010, 1024, 65535),
+    # The automation: research at night, approved trades the next morning
+    "auto_on": (False,),
+    "auto_mode": ("test", ("test", "power", "both")),
+    "auto_time": ("21:00", ("18:30", "19:00", "19:30", "20:00", "20:30", "21:00", "21:30", "22:00", "22:30", "23:00", "23:30")),
+    "auto_enter": ("09:30", ("09:20", "09:25", "09:30", "09:45", "10:00", "10:30", "11:00")),
+    "auto_until": ("15:00", ("11:30", "12:00", "13:00", "14:00", "15:00")),
+    "auto_large": (True,),
+    "auto_mid": (True,),
+    "auto_small": (True,),
+    "auto_min_health": (50, 0, 100),  # business score a company needs
+    "auto_min_turnover": (2.0, 0.1, 1000.0),  # crore rupees traded a day
+    "auto_max_new": (3, 1, 20),  # new trades suggested a day, in each account
+    "auto_max_sector": (3, 1, 20),  # companies of one sector held at once
+    "auto_max_exposure": (100.0, 10.0, 100.0),  # % of the account that may be in shares
+    "auto_max_spread": (50.0, 5.0, 300.0),  # widest gap between buyers and sellers, in hundredths of a percent
+    "auto_ai": (True,),
 }
 
 _lock = threading.RLock()

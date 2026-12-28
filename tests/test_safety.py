@@ -70,7 +70,7 @@ def test_ai_answers_are_boxed_in(monkeypatch):
 
 
 def test_page_never_builds_html_from_text():
-    code = (ROOT / "skymoney/ui/app.js").read_text("utf-8") + (ROOT / "skymoney/ui/charts.js").read_text("utf-8")
+    code = "".join((ROOT / "skymoney/ui" / f).read_text("utf-8") for f in ("app.js", "charts.js", "automation.js"))
     assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function", code)
 
 
@@ -142,7 +142,7 @@ def test_the_page_never_needs_eval():
 
     import skymoney
     root = Path(skymoney.__file__).parent
-    text = "".join((root / "ui" / f).read_text("utf-8") for f in ("app.js", "charts.js", "index.html"))
+    text = "".join((root / "ui" / f).read_text("utf-8") for f in ("app.js", "charts.js", "automation.js", "index.html"))
     assert "eval(" not in text and "innerHTML" not in text and "unsafe-" not in text
     app = (root / "app.py").read_text("utf-8")
     assert "unsafe-" not in app and "without_eval(window)" in app
@@ -156,3 +156,9 @@ def test_the_window_library_still_matches_our_replacement():
     api = (Path(webview.__file__).parent / "js" / "api.js").read_text("utf-8")
     for part in ("_createApi: function", "_returnValuesCallbacks", "_checkValue: function (funcName, resolve, reject, id)", "_jsApiCallback: function (funcName, params, id)"):
         assert part in api
+
+
+def test_money_is_written_the_indian_way():
+    from skymoney.money import rupees
+    assert [rupees(x) for x in (0, 999, 2000, 99999.6, 999735.4, 12345678)] == ["₹0", "₹999", "₹2,000", "₹1,00,000", "₹9,99,735", "₹1,23,45,678"]
+    assert rupees(1234567.891, 2) == "₹12,34,567.89" and rupees(-1500.5, 2) == "−₹1,500.50" and rupees(-0.001) == "₹0"

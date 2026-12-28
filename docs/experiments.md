@@ -488,3 +488,154 @@ The target chance is within 1.5 points for every holding time. Before the repair
 - No more versions will be tried on these years. They have been used too often to prove anything new. The live scorecard is the next real test.
 
 **Lesson.** The promises are now honest, and that is the main gain. More clever rules did not earn more.
+
+## 9. Does the fair value panel predict anything? (28 December 2026)
+
+**Asked:** would the panel's verdicts a year ago have told us how shares did in 2026?
+
+**Done:** 447 companies whose accounts were already saved, valued with accounts to March 2025 and the price of 26 December 2025, then followed for a year.
+
+| Verdict | Shares | Middle result | Average result |
+|---|---|---|---|
+| Undervalued | 21 | -5% | +1% |
+| Fairly valued | 39 | +12% | +15% |
+| Overvalued | 146 | +1% | +17% |
+| Cannot say | 241 | +3% | +20% |
+
+**Found:** no sign that it predicts. Cheaper shares even did slightly worse (rank correlation -0.10, and luck alone gives about 0.14 either way).
+
+**Limits:** one year only, companies that still exist today, and accounts as they read now. That is too little to say that value never works, and enough to keep the panel away from the signals.
+
+**Also learned:** the future-cash method is strict. It puts the middle company at about a third of its price, so of 216 companies that got a verdict, 145 came out overvalued. After a first try gave even lower values, growth was allowed to move towards 10% a year, to match what the simulated futures assume. It was not adjusted any further.
+
+## 10. Do shares keep moving after company results? (28 December 2026)
+
+**Idea.** All 20 strategies look at prices. A company's quarterly results are new information, and studies in many countries found that shares keep drifting for weeks in the direction of a surprise.
+
+**Data.** The day of each results meeting comes from the board meeting lists in NSE's daily files. They cover every company of the time, including those that later vanished. Free sources do not give the reported profits of vanished companies, so the surprise is measured by the market itself: the share's move from the close before the meeting day to the close after it, less the average move of its group, divided by how much the share normally moves in two days. Call this the reaction. It is known at the close of the day after the meeting, and nothing is bought before the next morning. It counts for 60 trading days or until the next results.
+
+**First look, 2010 to 2017 only.** Buy on the morning after the reaction is known and hold 60 trading days. If the fifth with the best reactions does not beat the fifth with the worst by an amount that luck explains less than 1 time in 40 (t above 2), averaged over large, mid and small, the test ends there.
+
+**Rules, fixed before testing.** There are three tries, and no settings will be tuned.
+
+- **A, a vote.** The reaction becomes a 21st strategy. Its weight is learned like the others. Its score is the reaction divided by 3, kept between -1 and 1.
+- **B, a veto.** The engine as it is, but it does not buy a share whose latest reaction is below -1.
+- **C, on its own.** Once a month, hold in equal amounts the 20 shares with the best reactions among those that still count.
+
+**Choosing.** A and B run on the app's own backtest with six settings (60, 65 and 70% bars, 10 and 15 places), and only the average counts. C is averaged over 15, 20 and 30 shares. On 2008 to 2017, the rule with the biggest gain in average Sharpe goes forward: A and B against today's engine, C against plain momentum. If none gains, the test ends.
+
+**Pass marks for that one rule, fixed before testing, on 2018 to 2026.**
+
+1. Average Sharpe is higher than what it is compared with, on average and in at least two of three groups.
+2. With double slippage, the average yearly return is still higher.
+3. The worst fall is not more than 5 points deeper on average.
+4. Over all years together, the gain is above zero in at least 90% of resampled histories. Test 5 passed with 83%, and the gain turned out to be luck.
+5. The gain is bigger than in at least 19 of 20 fake versions, where the reactions of each day are dealt out to the wrong companies.
+
+All five are needed. The years 2018 to 2026 have been looked at in earlier tests, so they are not perfectly fresh.
+
+**A side look that cannot pass anything.** Yahoo gives the profit per share reported and the profit expected, but only for companies that still exist, and nobody can tell when its old figures were written. The drift after its surprises will be shown for comparison only.
+
+**Two gaps in the data, and what was decided before the results of the rules after 2017 were seen.** NSE's lists start in 2010, so every rule is compared from April 2010. In 2008 rule C would have sat in cash through the crash and looked clever for no reason. NSE's lists are also empty for March to December 2022 and unreadable for March and April 2018. For those months Yahoo's results days are used, which exist only for companies that still trade. The rule must pass the marks both with those days and without them.
+
+**Result: rejected. B went forward and passed three marks of five. The app was not changed.** The drift after results is real, but the engine could not turn it into a gain that luck cannot explain.
+
+**The first look passed.** Difference between the fifth with the best and the fifth with the worst reactions over the next 60 trading days, each less the average of its group and before costs. The later years were looked at only after the verdict.
+
+| | Large | Mid | Small | Average |
+|---|---|---|---|---|
+| 2010 to 2017 | 0.9% (t 1.5) | 3.5% (t 4.0) | 4.7% (t 5.7) | 3.0% (t 5.8) |
+| 2018 to 2026 | 0.5% (t 0.7) | 2.5% (t 3.3) | 5.9% (t 7.6) | 3.0% (t 6.0) |
+
+Yahoo's profit surprises, for companies that still trade, show the same pattern: 0.9%, 3.8% and 5.0% in the earlier years, and 0.6%, 2.5% and 3.9% in the later ones.
+
+**Choosing, April 2010 to December 2017.** Each cell is return a year / Sharpe / worst fall, after charges, slippage and dividends, averaged over the settings.
+
+| | Large | Mid | Small | Average |
+|---|---|---|---|---|
+| Today's engine | 7.3% / 0.11 / -25% | 15.7% / 0.70 / -30% | 23.6% / 1.33 / -23% | 15.5% / 0.71 / -26% |
+| A, a vote | 6.2% / 0.03 / -25% | 16.5% / 0.77 / -29% | 23.8% / 1.34 / -23% | 15.5% / 0.71 / -26% |
+| **B, a veto** | 7.9% / 0.14 / -23% | 16.2% / 0.73 / -30% | 24.6% / 1.39 / -23% | 16.2% / 0.76 / -25% |
+| Plain momentum | 10.8% / 0.29 / -30% | 16.8% / 0.53 / -44% | 26.9% / 0.90 / -37% | 18.2% / 0.57 / -37% |
+| C, on its own | 3.8% / -0.04 / -41% | 14.0% / 0.43 / -42% | 31.6% / 1.21 / -48% | 16.5% / 0.53 / -44% |
+
+**The check, January 2018 to December 2026.**
+
+| | Large | Mid | Small | Average |
+|---|---|---|---|---|
+| Today's engine | 8.8% / 0.21 / -24% | 10.4% / 0.31 / -26% | 15.8% / 0.67 / -26% | 11.7% / 0.40 / -25% |
+| **B, a veto** | 8.1% / 0.16 / -23% | 12.3% / 0.43 / -25% | 16.9% / 0.75 / -25% | 12.4% / 0.44 / -24% |
+
+| Mark | B | B with 2022 left empty |
+|---|---|---|
+| 1. Sharpe, average and in two of three groups | Pass: +0.045, mid and small | Pass: +0.042, mid and small |
+| 2. Return with double slippage (engine 9.8%) | **Fail: 9.7%** | Pass: 10.3% |
+| 3. Worst fall | Pass: 1 point shallower | Pass: 1 point shallower |
+| 4. Above zero in 90% of resampled histories | **Fail: 88%** | **Fail: 89%** |
+| 5. Better than 19 of 20 fakes | Pass: 20 of 20 | not run |
+
+**How far to trust it.**
+
+- Both failures are narrow. The marks were written first so that a near miss stays a miss.
+- Mark 2 uses one setting only, so it is a noisy mark. Mark 4 uses all six.
+- The reaction is the market's opinion of the results, not the profit itself. A share that jumps for another reason on the same two days counts too.
+- NSE's meeting day matches Yahoo's results day exactly in 66% of cases and within a day in 74%. Most of the rest are results that Yahoo does not have.
+- In small caps, about 30% to 50% of the drift comes from bad results, and a falling share cannot be sold short for weeks in the Indian cash market. Buying alone gets about 3% in 60 days in small caps, before costs.
+- The backtests ran on the graphics card with their own random futures, so the numbers for today's engine differ a little from test 8. All rules here used the same ones.
+- C was not run after 2017, so those years are still unseen for it.
+
+**Lesson.** Results carry real news for mid and small caps, and it lasts for weeks. Large caps absorb it at once. The engine buys few shares and holds them for months, so a veto probably changes too few trades to matter. That reason was not tested.
+
+## 11. Buying small caps after good results (28 December 2026)
+
+**Idea.** Test 10 found that the drift after results is strongest in small caps. Its rule C was dropped because it lost to plain momentum on the average of all three sections, but it was ahead in small caps from 2010 to 2017. It has never been run on later years.
+
+**This is not a clean start.** Small caps were picked after seeing that the drift is strongest there, and the drift itself has been seen up to 2026. The return of the rule after 2017 has not. A pass here is weaker evidence than it looks.
+
+**Rule, fixed before testing.** Small caps only. About once a month, hold in equal amounts the shares with the best positive reactions to results in the past 60 trading days. The result is the average of nine settings: 15, 20 or 30 shares, chosen again every 19, 21 or 23 trading days. Nothing will be tuned.
+
+**Pass marks, fixed before testing, on 2018 to 2026.** Plain momentum is averaged over the same nine settings.
+
+1. Sharpe is higher than plain momentum's, and higher than holding the same group.
+2. With double slippage, the average yearly return is still higher than plain momentum's with double slippage, and than the NIFTY 50 fund.
+3. The worst fall is not more than 5 points deeper than plain momentum's.
+4. From April 2010 to 2026 together, the Sharpe gain over plain momentum is above zero in at least 90% of resampled histories.
+5. Its Sharpe is higher than in at least 19 of 20 fake versions, where the reactions of each month are dealt out to the wrong companies.
+
+All five are needed, and the first three both with Yahoo's results days for 2022 and without them.
+
+**Side checks that cannot turn a fail into a pass:** leaving out moves over 40% in two days, which may be wrong prices, and not buying shares stuck at their daily limit all day.
+
+The owner does not want another section with its own virtual money, so a pass would not lead to one.
+
+**Result: rejected. It passed three marks of five. The app was not changed.** It earned far more than holding small caps, but not more than the plain momentum rule that is already in the app.
+
+Each cell is return a year / Sharpe / worst fall, after charges, slippage and dividends, before income tax. The first four rows are the average of nine settings.
+
+| Small caps | April 2010 to 2017, seen before | 2018 to 2026, the check | The check with double slippage |
+|---|---|---|---|
+| **Good results** | 29.1% / 1.12 / -49% | 24.7% / 0.87 / -42% | 23.4% |
+| Good results, 2022 left empty | 29.1% / 1.12 / -49% | 23.1% / 0.81 / -42% | 21.9% |
+| Plain momentum | 27.8% / 0.94 / -35% | 25.6% / 0.81 / -42% | 24.6% |
+| Good results, no moves over 40% | 29.4% / 1.13 / -48% | 23.4% / 0.82 / -43% | |
+| Good results, none stuck at the limit | 29.8% / 1.15 / -46% | 23.8% / 0.83 / -43% | |
+| Same group, held | 10.2% / 0.28 / -55% | 10.0% / 0.26 / -62% | |
+| NIFTY 50 fund | 9.8% / 0.27 / -27% | 10.7% / 0.32 / -36% | |
+
+| Mark | Good results | With 2022 left empty |
+|---|---|---|
+| 1. Sharpe beats momentum and holding | Pass: 0.865 v 0.806 and 0.26 | Pass, by a hair: 0.807 v 0.806 |
+| 2. Return with double slippage beats momentum (24.6%) and NIFTY (10.7%) | **Fail: 23.4%** | **Fail: 21.9%** |
+| 3. Worst fall at most 5 points deeper than momentum's | Pass: 0.6 points deeper | Pass: 0.4 points deeper |
+| 4. Above momentum in 90% of resampled histories | **Fail: 77%** | **Fail: 69%** |
+| 5. Better than 19 of 20 fakes | Pass: 20 of 20, and the middle fake made 8.9% | not run |
+
+**How far to trust it.**
+
+- The effect is real: fakes made about as much as holding, and the true reactions made more than twice that. What is not shown is that it adds anything to momentum.
+- The side checks take about 1 point a year off. They do not change the verdict.
+- The two rules pick different shares, about 2 of 20 in common, but their accounts move together closely (0.84), because both hold small caps. In 2011 results lost 39% and momentum 27%.
+- Mixing the two rules was not tested. It would be one more try on years that have now been used, so only a live record could prove it.
+- Income tax is not included. Both rules sell within a year.
+
+**Lesson.** Good results and momentum are probably two ways into the same thing: small caps that the market has started to like. The app already has the simpler one.

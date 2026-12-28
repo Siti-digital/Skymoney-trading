@@ -7,6 +7,8 @@ requests==2.34.2
 yfinance==1.8.0
 defusedxml==0.7.1  # reads news feeds safely
 soupsieve==4.1.6  # versions before 4.0 have known vulnerabilities
+websockets==17.4  # live price stream
+protobuf==7.36.2  # reads the stream's messages
 keyring==25.7.0
 pywebview==6.2.1
 pythonnet==3.2.1; sys_platform == "win32"
