@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .analysis import ensemble, plan, ranges
+from .analysis import ensemble, locks, plan, ranges, trend
 from .analysis.strategies import BY_KEY, LIBRARY, atr
 from .backtest import HISTORY, Rules, combined_conviction
 from .broker.costs import charges, round_trip
@@ -50,8 +50,13 @@ class Days:
         k = table.index.searchsorted(d) - 1
         return table.iloc[k].reindex(self.p.symbols).to_numpy() if k >= 0 else np.full(len(self.p.symbols), np.nan)
 
-    def plan(self, n: int, j: int) -> dict | None:
-        if (n, j) not in self.made:
+    def barred(self, rules: Rules) -> pd.DataFrame:
+        """Shares not to be bought, as known each evening from the daily prices."""
+        d = self.daily
+        return pd.DataFrame(locks.no_buy(locks.table(d.open, d.high, d.low, d.close), rules.after, rules.after_up).astype(float), d.close.index, d.close.columns)
+
+    def plan(self, n: int, j: int, short: bool = False) -> dict | None:
+        if (n, j, short) not in self.made:
             d, evening, *_ = self.days[n]
             week, s = n - n % REFIT, self.p.symbols[j]
             if week not in self.calib:
@@ -60,15 +65,24 @@ class Days:
                 self.frames[s] = self.daily.frame(s)
             f = self.frames[s]
             f = f.iloc[:f.index.searchsorted(d)].iloc[-HISTORY:]
-            lead = self.calib[week].lookup(float(self.composite[evening, j]))["lead"] * ensemble.HORIZON / VIEW.days
-            self.made[n, j] = plan.make(f, s, float(f["close"].iloc[-1]), VIEW.style, lead, self.cost, paths=self.rules.futures) if len(f) else None
-        return self.made[n, j]
+            lead = self.calib[week].lookup(float(self.composite[evening, j]))["lead"]
+            if not len(f):
+                made = None
+            elif short:  # exactly as a share's page works it out
+                price = float(f["close"].iloc[-1])
+                made = plan.make_short(f, s, price, lead, self.cost, plan.levels(f, price), self.rules.futures)
+            else:
+                made = plan.make(f, s, float(f["close"].iloc[-1]), VIEW.style, lead * ensemble.HORIZON / VIEW.days, self.cost, paths=self.rules.futures)
+            self.made[n, j, short] = made
+        return self.made[n, j, short]
 
 
-def run(days: Days, score: np.ndarray, rules: Rules, slippage: float, live: bool = True, paying: bool = False, progress=None) -> dict:
-    """`live` uses the plans of the app, otherwise the stop and target are fixed distances.
+def run(days: Days, score: np.ndarray, rules: Rules, slippage: float, live: bool = True, paying: bool = False, progress=None, short: bool = False) -> dict:
+    """`short` sells in the morning and buys back the same day: `score` is then the share of sell votes.
+    `live` uses the plans of the app, otherwise the stop and target are fixed distances.
     `paying` buys only what its own plan expects to end above zero after costs."""
-    p, slip, names = days.p, slippage / 1e4, days.p.symbols
+    p, slip, names, way = days.p, slippage / 1e4, days.p.symbols, -1 if short else 1
+    barred, closes, waited = days.barred(rules) if rules.limits else None, days.daily.close, 0
     o, h, l, c = (x.to_numpy() for x in (p.open, p.high, p.low, p.close))
     cash, curve, trades, costs, gross = rules.capital, [], [], 0.0, []
     for n, (d, evening, first, end) in enumerate(days.days):
@@ -76,43 +90,62 @@ def run(days: Days, score: np.ndarray, rules: Rules, slippage: float, live: bool
             progress(n, len(days.days))
         row, start, free, taken = score[evening], cash, cash, 0
         unit, turnover = days.before(days.unit, d), days.before(days.turnover, d)
+        if rules.limits:
+            no = days.before(barred, d) == 1
+            low_shut, high_shut = shut(h[first:end], l[first:end], c[first:end], days.before(closes, d))
+            full = high_shut[0]
         for j in np.argsort(-np.nan_to_num(row, nan=-1)):
             if not row[j] >= rules.enter or taken >= rules.max_positions:
                 break
-            price = o[first, j] * (1 + slip)
-            if not price > 0 or not unit[j] > 0:
+            price = o[first, j] * (1 + way * slip)
+            if short and (not turnover[j] >= trend.SHORT_TURNOVER or price < 20):  # hard to buy back, or a penny stock
+                continue
+            if not price > 0 or not unit[j] > 0 or rules.limits and (no[j] or full[j]):
                 continue
             if live:
-                made = days.plan(n, j)
+                made = days.plan(n, j, short)
                 if not made or paying and made["ev_pct"] <= 0:
                     continue
                 stop, target = made["stop"], made["target"]
             else:
-                stop, target = price - 0.6 * unit[j], price + 0.9 * unit[j]
-            if not stop < price < target:  # it opened beyond the plan
+                stop, target = price - way * 0.6 * unit[j], price + way * 0.9 * unit[j]
+            if not way * stop < way * price < way * target:  # it opened beyond the plan
                 continue
-            qty = int(min(start * rules.risk_pct / 100 / (price - stop), start * rules.max_pct / 100 / price, free / (price * 1.003), 0.01 * np.nan_to_num(turnover[j]) / price))
+            qty = int(min(start * rules.risk_pct / 100 / abs(price - stop), start * rules.max_pct / 100 / price, free / (price * 1.003), 0.01 * np.nan_to_num(turnover[j]) / price))
             if qty < 1:
                 continue
             why, out, k = "3:15 pm", c[end - 1, j], end - 1
             for i in range(first, end):
-                if l[i, j] <= stop:
-                    why, out, k = "Stop loss", min(stop, o[i, j]) if i > first else stop, i
+                if rules.limits and (high_shut if short else low_shut)[i - first, j]:  # nobody is on the other side now, not even at the stop
+                    continue
+                if (h[i, j] >= stop) if short else (l[i, j] <= stop):
+                    why, out, k = "Stop loss", way * min(way * stop, way * o[i, j]) if i > first else stop, i
                     break
-                if h[i, j] >= target:
-                    why, out, k = "Target", max(target, o[i, j]) if i > first else target, i
+                if (l[i, j] <= target) if short else (h[i, j] >= target):
+                    why, out, k = "Target", way * max(way * target, way * o[i, j]) if i > first else target, i
                     break
-            raw, out = out, out * (1 - slip)
-            fee = charges(rules.kind, "BUY", "MIS", qty * price) + charges(rules.kind, "SELL", "MIS", qty * out)
-            pnl = qty * (out - price) - fee
+            if rules.limits and why == "3:15 pm" and (high_shut if short else low_shut)[-1, j]:  # still locked when the day ends: it is closed the next morning
+                later = o[end:, j]
+                out, why, waited = next((x for x in later if x > 0), out), "Locked, closed the next day", waited + 1
+            raw, out = out, out * (1 - way * slip)
+            fee = charges(rules.kind, "SELL" if short else "BUY", "MIS", qty * price) + charges(rules.kind, "BUY" if short else "SELL", "MIS", qty * out)
+            pnl = way * qty * (out - price) - fee
             free -= qty * price * 1.003
             cash, taken = cash + pnl, taken + 1
-            costs += fee + qty * (price - o[first, j]) + qty * (raw - out)
-            gross.append(raw / o[first, j] - 1)
+            costs += fee + qty * abs(price - o[first, j]) + qty * abs(raw - out)
+            gross.append(way * (raw / o[first, j] - 1))
             trades.append({"symbol": names[j], "day": d.date().isoformat(), "at": p.close.index[k].strftime("%H:%M"), "entry": round(price, 2), "exit": round(out, 2), "qty": qty,
                            "pnl": round(pnl, 2), "pct": round(100 * pnl / (qty * price), 2), "why": why})
         curve.append(cash)
-    return {"stats": stats(np.array(curve), trades, rules.capital, gross, costs), "trades": trades, "values": np.array(curve)}
+    return {"stats": stats(np.array(curve), trades, rules.capital, gross, costs), "trades": trades, "values": np.array(curve), "waited": waited}
+
+
+def shut(h: np.ndarray, l: np.ndarray, c: np.ndarray, before: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Candles of one day in which a share stood still at its daily limit: at the bottom, and at the top."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        move, still = c / before - 1, h - l <= locks.HAIR * c
+        size = locks._at_limit(np.abs(move), np.broadcast_to(before, c.shape), 0.0)
+    return still & size & (move < 0), still & size & (move > 0)
 
 
 def stats(curve: np.ndarray, trades: list, capital: float, gross=(), costs: float = 0.0) -> dict:
@@ -132,7 +165,10 @@ def lab(p: Panel, daily: Panel, sig: ensemble.Signals, rules: Rules, progress=No
     vote, slip = combined_conviction(sig).to_numpy(), rules.slippage_bps
     main = run(days, vote, rules, slip, progress=progress)
     out = {"mood": "intraday", "days": len(days.days), "stats": main["stats"], "stress_stats": run(days, vote, rules, 2 * slip)["stats"], "paying_stats": run(days, vote, rules, slip, paying=True)["stats"],
-           "trades": main["trades"][::-1][:200], "stops": {k: sum(t["why"] == k for t in main["trades"]) for k in ("Target", "Stop loss", "3:15 pm")}}
+           "trades": main["trades"][::-1][:200], "waited": main["waited"], "stops": {k: sum(t["why"] == k for t in main["trades"]) for k in ("Target", "Stop loss", "3:15 pm")}}
+    down = run(days, 1 - vote, rules, slip, short=True)  # short sales, kept apart from the Buys
+    out["shorts"] = {"stats": down["stats"], "stress_stats": run(days, 1 - vote, rules, 2 * slip, short=True)["stats"], "paying_stats": run(days, 1 - vote, rules, slip, paying=True, short=True)["stats"], "waited": down["waited"],
+                     "stops": {k: sum(t["why"] == k for t in down["trades"]) for k in ("Target", "Stop loss", "3:15 pm")}, "values": [round(float(x)) for x in down["values"]]}
     first, last = days.days[0][2], np.array([end - 1 for *_, end in days.days])
     group = p.close.iloc[last].div(p.open.iloc[first]).mean(axis=1).to_numpy() * rules.capital
     index = p.index.iloc[last].to_numpy() / p.index.iloc[days.days[0][1]] * rules.capital

@@ -16,7 +16,7 @@ from statistics import NormalDist
 import numpy as np
 import pandas as pd
 
-from .analysis import plan
+from .analysis import locks, plan
 from .analysis.ensemble import REFIT, Signals, buy_share, calibrate
 from .analysis.strategies import BY_KEY, LIBRARY, atr
 from .broker.costs import CASH_RATE, CASH_TAX, charges, income_tax, round_trip
@@ -43,6 +43,9 @@ class Rules:
     max_days: int = 30
     slippage_bps: float = 10.0
     kind: str = "equity"
+    limits: bool = True  # a share locked at its daily limit cannot be sold, and is not bought for a while after
+    after: int = locks.AFTER
+    after_up: int = locks.AFTER_UP
 
 
 def first_day(n: int) -> int:
@@ -93,6 +96,9 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
     invested = costs = 0.0
     paid = p.dividend.to_numpy() if p.dividend is not None else np.zeros(c.shape)
     member = p.member.to_numpy() if p.member is not None else np.ones(c.shape, bool)
+    shut = locks.table(o, h, l, c) if rules.limits else None
+    barred = locks.no_buy(shut, rules.after, rules.after_up) if shut else None
+    waited = set()  # sales that had to wait for a day on which the share could be sold
 
     def close(j, price, day, why):
         nonlocal cash, costs
@@ -115,7 +121,9 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
         equity_open = cash + sum(x["qty"] * (o[t, j] if o[t, j] > 0 else x["mark"]) for j, x in open_.items())
         # 1. planned exits at the open, then entries decided last night
         for j in [j for j, x in open_.items() if x["leave"]]:
-            if o[t, j] > 0:
+            if shut and shut["down"][t, j]:
+                waited.add((j, open_[j]["day"]))
+            elif o[t, j] > 0:
                 close(j, o[t, j] * (1 - slip), t, open_[j]["leave"])
         row = score[t - 1]
         if len(open_) < rules.max_positions:
@@ -123,6 +131,8 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
                 if not row[j] >= rules.enter or len(open_) >= rules.max_positions:
                     break
                 price, a = o[t, j] * (1 + slip), unit[t - 1, j]
+                if shut and (barred[t - 1, j] or shut["full"][t, j]):  # nobody would sell it at this price
+                    continue
                 if j in open_ or not member[t - 1, j] or not price > 0 or not a > 0 or cash < price * 1.003:
                     continue
                 if planner and rules.exits != "fixed":
@@ -150,7 +160,14 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
             if not c[t, j] > 0:  # no price for over a week: merged, suspended or delisted
                 close(j, x["mark"] * (1 - slip), t, "Stopped trading")
                 continue
-            if l[t, j] <= x["stop"]:
+            if shut and shut["down"][t, j]:  # no sale on such a day, and that includes the stop loss
+                x["mark"] = c[t, j]
+                if c[t, j] <= x["stop"]:
+                    x["leave"] = "Stop loss"  # it goes at the first price of the next free day
+                    waited.add((j, x["day"]))
+                elif not x["leave"]:
+                    x["leave"] = "Time limit" if t - x["day"] >= x["max_days"] else "Signal turned" if score[t, j] < LEAVE else ""
+            elif l[t, j] <= x["stop"]:
                 close(j, min(x["stop"], o[t, j] if t > x["day"] else x["stop"]) * (1 - slip), t, "Stop loss")
             elif h[t, j] >= x["target"]:
                 close(j, max(x["target"], o[t, j] if t > x["day"] else x["target"]) * (1 - slip), t, "Target")
@@ -167,7 +184,7 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
         close(j, open_[j]["mark"] * (1 - slip), n - 1, "End of test")
     curve[-1] = cash
 
-    return {"stats": stats(curve, trades, rules.capital, dates[start:]), "trades": trades, "invested": round(100 * invested / len(curve)), "values": curve, "idle": idle, "costs": costs}
+    return {"stats": stats(curve, trades, rules.capital, dates[start:]), "trades": trades, "invested": round(100 * invested / len(curve)), "values": curve, "idle": idle, "costs": costs, "waited": len(waited)}
 
 
 def hold(p: Panel, choose, every: int, rules: Rules) -> np.ndarray:
@@ -341,6 +358,7 @@ def report(parts: list[dict], rules: Rules, index_fund: bool = False) -> dict:
                           for k, x in results.items()), key=lambda r: -r["sharpe"])
     main["stats"]["confidence"] = round(100 * confidence(main["stats"].pop("_r"), TRIES, spread))
     main["tries"] = TRIES
+    main["waited"] = sum(x["engine"]["waited"] for x in parts)
     for k in ("index_stats", "basket_stats", "momentum_stats", "stress_stats"):
         main[k].pop("_r")
     main["trades"] = trades[::-1][:200]

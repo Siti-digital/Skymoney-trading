@@ -702,3 +702,87 @@ Each repair alone moved a section by -2.0 to +1.8 points.
 **What the app does with it.** The whole engine can work as a same-day trader, as the owner asked. It suggests such a trade for real money only when the plan is expected to pay after costs. With TEST money it suggests them anyway and says what they are expected to lose.
 
 **How far to trust it.** 44 days is very little, and the market rose 11.7% in them. It shows clearly what the costs are. It cannot show what the votes are worth over years.
+
+## 15. Shares locked at a daily limit (29 December 2026)
+
+**Question.** Most shares may move only a set amount a day. At the lower limit nobody buys, so a stop loss does not help. For how many days should a Buy be refused after such a day?
+
+**How often it happens.** Five years, companies of the time. Lower-limit days: 125 in large caps, 102 in mid caps, 592 in small caps. The chance that a small cap locks at the bottom again within the next 5 trading days:
+
+| Days since the last lower lock | 1 | 2 to 3 | 4 to 5 | 6 to 10 | 11 to 20 | More than 60 |
+|---|---|---|---|---|---|---|
+| Chance | 55% | 30% | 24% | 14% | 11% | 0.2% |
+
+**The backtest, old and new.** "Sales wait" means that a sale is not filled on a day when the share is locked at the bottom. "Full rule" also refuses a Buy for 5 trading days after a lower lock, and while a share is locked at the top. Return a year and worst fall, with ₹10 lakh.
+
+| | Old | Sales wait | Full rule |
+|---|---|---|---|
+| Large, fixed stop and target | 5.1%, -30.6% | same | same |
+| Mid, fixed stop and target | 7.8% | | 9.3% |
+| Small, fixed stop and target | 15.8%, -35.3% | 10.2%, -42.6% | 20.9%, -38.6% |
+| Mid, holding for months | 17.0%, -14.8% | same | same |
+| Small, holding for months | 11.6%, -23.4% | 10.2%, -24.2% | 10.6%, -21.8% |
+
+**Decision: 5 days after a lower lock. An upper lock counts only while it lasts.** Ten days (18.0%) and refusing for 5 days after an upper lock (17.3%) were not better in small caps.
+
+**How far to trust it.** The old backtest was too kind: it sold on days when nobody was buying. The worst single trade in small caps was -42.6% once sales had to wait, and -15.7% with the full rule. That is the reason for the rule. The higher return with a fixed stop and target may well be luck, because holding for months showed no gain.
+
+## 16. Starting money and more small caps (29 December 2026)
+
+**Starting money.** A delivery sale pays a fixed fee, which weighs on small trades. Five years, holding for months:
+
+| Starting money | Large: a year, worst fall, costs a year | Small: a year, worst fall, costs a year |
+|---|---|---|
+| ₹10,00,000 | 9.7%, -20.8%, 2.0% | 10.6%, -21.8%, 1.4% |
+| ₹50,000 | 6.5%, -27.4%, 3.2% | 7.2%, -18.9%, 2.6% |
+| ₹25,000 | 0.0%, -34.2%, 4.7% | 7.4%, -19.6%, 3.7% |
+| ₹7,000 | 0.6%, -35.7%, 11.8% | -4.2%, -34.8%, 13.5% |
+
+Very small accounts also cannot buy shares with a high price, so they hold something else than the engine wants.
+
+**More small caps.** The strongest 10 of 250, 500 or 1,000 small caps, return a year and worst fall:
+
+| | 250 | 500 | 1,000 |
+|---|---|---|---|
+| Companies of the time, fixed stop and target | 20.9%, -38.6% | 8.7%, -44.5% | not known |
+| Companies of the time, holding for months | 10.6%, -21.8% | 10.2%, -21.2% | not known |
+| Today's companies, fixed stop and target | 14.9%, -37.1% | 12.9%, -30.6% | 9.2%, -37.9% |
+| Today's companies, holding for months | 17.7%, -18.2% | 6.1%, -23.4% | 8.3%, -18.3% |
+
+The lists of the past hold 500 small caps, so 1,000 could be tested only with today's companies, which makes every number look too good.
+
+**Verdict: no sign that analysing more companies helps.** The owner can still choose any number. The settings page says what the tests cover.
+
+## 17. Short sales for the same day, with stop and target (29 December 2026)
+
+**Method.** The Intraday backtest turned around. Shares with 65% Sell votes are sold at 9:30 and bought back at the stop, the target or 3:15 pm. 45 trading days from 23 October to 29 December 2026, today's lists.
+
+| Section | Total | Trades | Average before costs | After costs |
+|---|---|---|---|---|
+| Large cap | -9.8% | 333 | +0.05% | -0.22% |
+| Mid cap | -11.9% | 368 | +0.02% | -0.26% |
+| Small cap | -9.9% | 381 | +0.04% | -0.23% |
+
+With 75% Sell votes they lost 6.1%, 7.5% and 10.2%. Of the trades that were expected to pay by their own plan, large caps had none, 28 in mid caps lost 0.30% on average and 27 in small caps lost 0.09%.
+
+**Verdict: they lose about what they cost, as in test 6 on 45,581 older cases.** So the automation suggests short sales only when asked, only in Intraday mood and only with TEST money. There is no way to send one with real money.
+
+**How far to trust it.** 45 days is very little and the market rose in them, which is bad for short sales. The worst case, a share locked at its upper limit, can cost more than this test shows, because it leaves out the auction.
+
+## 18. The zones of the speedometer (29 December 2026)
+
+**Question.** Are 20% and 80% sensible borders for Strong Sell and Strong Buy? About four years of daily votes, companies of the time.
+
+| | Large | Mid | Small |
+|---|---|---|---|
+| Share of days at 80% or more | 9.2% | 14.4% | 13.7% |
+| Share of days below 20% | 5.9% | 9.3% | 9.1% |
+| Next 60 days against the section, Strong Buy | +0.06% | +0.97% | +1.40% |
+| The same, Buy (65 to 80%) | -0.21% | +0.25% | +0.71% |
+| The same, Strong Sell | +1.52% | +0.11% | -0.68% |
+
+These are before costs.
+
+**Verdict: the borders stay, because both zones are neither rare nor common.** The leads are small and changed from one half of the time to the other: Strong Buy in large caps was +0.51% in one and -0.90% in the other. In large caps, shares in Strong Sell even did best. So the names describe the votes and promise nothing. The screen says so.
+
+In the middle case 14 of 20 strategies take a side. Buys with fewer than 9 voices are under 0.5% of all cases and were not clearly worse, so there is no rule about them, only a note.

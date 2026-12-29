@@ -1,7 +1,8 @@
 """The TEST account: virtual money, real prices, real costs.
 
 Orders never fill on a price older than the order. After hours they wait for the
-next session, exactly as they would at a broker. A short sale is a position with
+next session, exactly as they would at a broker. At a daily price limit nobody is on
+the other side, so an order waits there until the share trades freely. A short sale is a position with
 a negative quantity: sold first, bought back the same day.
 """
 
@@ -12,11 +13,17 @@ import math
 import time
 from datetime import datetime
 
+import numpy as np
+import pandas as pd
+
 from .. import clock, config, db, holding
-from ..data import feeds, prices
+from ..analysis import locks
+from ..data import feeds, prices, watch
 from .costs import charges
 
 INTRADAY_LEVERAGE = 1.0  # no borrowed money in TEST
+FRESH = "Waiting for a fresh price"
+SHUT = {"SELL": "Waiting: it is locked at its lower daily limit and hardly anybody buys", "BUY": "Waiting: it is locked at its upper daily limit and hardly anybody sells"}
 
 
 class OrderError(ValueError):
@@ -123,7 +130,7 @@ def place(item: dict, side: str, qty: float, kind: str, limit: float | None, pro
                 raise OrderError("Not enough TEST cash for this order")
         cur = c.execute("INSERT INTO orders(symbol,name,kind,side,qty,type,price,product,stop,target,status,note,placed,blocked,plan,short) "
                         "VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?,?,?)",
-                        (symbol, item["name"], asset, side, qty, kind, limit, product, stop, target, "Waiting for a fresh price", time.time(), blocked,
+                        (symbol, item["name"], asset, side, qty, kind, limit, product, stop, target, FRESH, time.time(), blocked,
                          json.dumps(plan) if plan and not cover else None, int(short)))
         order_id = cur.lastrowid
     return {"id": order_id, "status": "PENDING"}
@@ -213,17 +220,37 @@ def _fill(order: dict, price: float, at: float) -> None:
             else:
                 c.execute("UPDATE positions SET qty=qty-?, fees=fees-? WHERE symbol=?", (qty, share, symbol))
         c.execute("UPDATE orders SET status='FILLED', fill=?, fees=?, pnl=?, done=?, blocked=0, note=? WHERE id=?",
-                  (price, fee, pnl, at, order["note"] if order["note"] != "Waiting for a fresh price" else "Filled", order["id"]))
+                  (price, fee, pnl, at, _said(order["note"]), order["id"]))
 
 
-def _exit(pos: dict, price: float, why: str, at: float) -> None:
+def _said(note: str) -> str:
+    """The note of a filled order. One that had to wait at a daily limit says so."""
+    why, waited = note.split(". Waiting")[0], "Waiting: it is locked" in note
+    why = "Filled" if why.startswith("Waiting") else why
+    return why + (", after waiting while it was locked" if waited else "")
+
+
+def _hold_back(order: dict) -> None:
+    """Say why an order at a daily limit is not filled."""
+    text = SHUT[order["side"]]
+    if text not in order["note"]:
+        with db.tx() as c:
+            c.execute("UPDATE orders SET note=? WHERE id=? AND status='PENDING'", (text if order["note"].startswith("Waiting") else f"{order['note']}. {text}", order["id"]))
+
+
+def _exit(pos: dict, price: float, why: str, at: float, shut: bool = False) -> None:
+    """Close a position. `shut`: nobody trades with us now, so the order waits instead."""
     short = pos["qty"] < 0
     side = "BUY" if short else "SELL"
+    if shut and db.one("SELECT 1 AS x FROM orders WHERE symbol=? AND side=? AND status='PENDING' AND note LIKE ?", (pos["symbol"], side, f"%{SHUT[side]}")):
+        return
     with db.tx() as c:
         c.execute("UPDATE orders SET status='CANCELLED', note='Replaced by automatic exit', done=? WHERE symbol=? AND side=? AND status='PENDING'",
                   (at, pos["symbol"], side))
         cur = c.execute("INSERT INTO orders(symbol,name,kind,side,qty,type,product,status,note,placed,short) VALUES(?,?,?,?,?,'MARKET',?,'PENDING',?,?,?)",
-                        (pos["symbol"], pos["name"], pos["kind"], side, abs(pos["qty"]), pos["product"], why, at, int(short)))
+                        (pos["symbol"], pos["name"], pos["kind"], side, abs(pos["qty"]), pos["product"], f"{why}. {SHUT[side]}" if shut else why, at, int(short)))
+        if shut:
+            return
         _fill(db.one("SELECT * FROM orders WHERE id=?", (cur.lastrowid,)), price, at)
 
 
@@ -250,6 +277,9 @@ def step(lookup) -> int:
         if not q or q.ts <= o["placed"]:
             continue
         up = o["side"] == "BUY"
+        if locks.stuck(q, o["side"], watch.band(o["symbol"])):
+            _hold_back(o)
+            continue
         if o["type"] == "LIMIT":
             if (up and q.price <= o["price"]) or (not up and q.price >= o["price"]):
                 _fill(o, q.price, q.ts)
@@ -265,14 +295,17 @@ def step(lookup) -> int:
             continue
         way = -1 if pos["qty"] < 0 else 1  # a short sale gains when the price falls
         price = q.price * (1 - way * slip)
+        if db.one("SELECT 1 AS x FROM orders WHERE symbol=? AND side=? AND status='PENDING' AND note LIKE '%. Waiting: %'", (pos["symbol"], "BUY" if way < 0 else "SELL")):
+            continue  # its sale is already waiting for the share to trade freely
+        shut = locks.stuck(q, "BUY" if way < 0 else "SELL", watch.band(pos["symbol"]))
         if pos["stop"] and way * q.price <= way * pos["stop"]:
-            _exit(pos, price, "Stop loss hit", q.ts)
+            _exit(pos, price, "Stop loss hit", q.ts, shut)
             events += 1
         elif pos["target"] and way * q.price >= way * pos["target"]:
             _exit(pos, price, "Target hit", q.ts)
             events += 1
         elif pos["product"] == "MIS" and _past_intraday_exit(pos, q.ts):
-            _exit(pos, price, "Intraday auto square-off", q.ts)
+            _exit(pos, price, "Intraday auto square-off", q.ts, shut)
             events += 1
         else:
             with db.tx() as c:
@@ -295,6 +328,12 @@ def catch_up() -> int:
         if f is None:
             continue
         seen = datetime.fromtimestamp(pos["checked"], clock.IST)
+        limits = locks.table(*(f[[k]] for k in ("open", "high", "low", "close")), np.array([np.nan if (b := watch.band(pos["symbol"])) is None else b]))
+        shut = pd.Series(limits["up" if pos["qty"] < 0 else "down"][:, 0], f.index)  # days on which it could not be closed
+        owed = db.one("SELECT * FROM orders WHERE symbol=? AND side=? AND status='PENDING' AND note LIKE '%. Waiting: %'", (pos["symbol"], "BUY" if pos["qty"] < 0 else "SELL"))
+        if owed:  # it was already waiting when the app closed: it goes at the first price of the first free day
+            events += _late(pos, owed["note"].split(". Waiting")[0], f[f.index.date > clock.day_of(owed["placed"])], shut, slip)
+            continue
         if pos["product"] == "MIS":  # never carried overnight, so it left at the end of its own day
             opened = datetime.fromtimestamp(pos["opened"], clock.IST).date()
             bar = f[f.index.date == opened]
@@ -303,6 +342,10 @@ def catch_up() -> int:
                 close = float(bar["close"].iloc[0])
                 stopped = bool(pos["stop"]) and way * close <= way * pos["stop"]
                 at = datetime(opened.year, opened.month, opened.day, 15, 15, tzinfo=clock.IST).timestamp()
+                if shut[bar.index[0]]:
+                    _late(pos, "Stop loss hit while the app was closed" if stopped else "Its day ended", f[f.index.date > opened], shut, slip, max(at, pos["opened"]))
+                    events += 1
+                    continue
                 _exit(pos, (pos["stop"] if stopped else close) * (1 - way * slip), "Stop loss hit while the app was closed" if stopped else "Closed at the end of its day while the app was closed",
                       max(at, pos["opened"]))
                 events += 1
@@ -310,7 +353,9 @@ def catch_up() -> int:
         # The day last checked is skipped: we cannot tell which part of its range came after.
         for day, bar in f[f.index.date > seen.date()].iterrows():
             at = datetime(day.year, day.month, day.day, 15, 30, tzinfo=clock.IST).timestamp()
-            if pos["stop"] and bar["low"] <= pos["stop"]:
+            if pos["stop"] and bar["low"] <= pos["stop"] and shut[day]:
+                _late(pos, "Stop loss hit while the app was closed", f[f.index > day], shut, slip, at)
+            elif pos["stop"] and bar["low"] <= pos["stop"]:
                 _exit(pos, min(pos["stop"], bar["open"]) * (1 - slip), "Stop loss hit while the app was closed", at)
             elif pos["target"] and bar["high"] >= pos["target"]:
                 _exit(pos, max(pos["target"], bar["open"]) * (1 - slip), "Target hit while the app was closed", at)
@@ -325,6 +370,19 @@ def catch_up() -> int:
                 with db.tx() as c:
                     c.execute("UPDATE positions SET checked=? WHERE symbol=?", (at, pos["symbol"]))
     return events
+
+
+def _late(pos: dict, why: str, later: pd.DataFrame, shut: pd.Series, slip: float, since: float | None = None) -> int:
+    """Close a position at the first price of the first day on which it was free to trade. While
+    there is none, the order waits. Returns how many were closed."""
+    way = -1 if pos["qty"] < 0 else 1
+    for day, bar in later.iterrows():
+        if not shut[day]:
+            _exit(pos, bar["open"] * (1 - way * slip), f"{why}. It was locked, so it was closed on the next free day", datetime(day.year, day.month, day.day, 9, 15, tzinfo=clock.IST).timestamp())
+            return 1
+    if since is not None:
+        _exit(pos, 0.0, why, since, True)
+    return 0
 
 
 def summary(lookup) -> dict:

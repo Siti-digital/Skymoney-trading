@@ -58,6 +58,12 @@ def unpack(raw: bytes) -> dict:
     return body
 
 
+def longest(segment: str) -> int:
+    """How many companies of a section the lists of the past hold."""
+    first, last = SIZE[segment]
+    return max(len(p["symbols"][first:last]) for p in _file()["lists"])
+
+
 def groups(segment: str, count: int, sectors: dict[str, str] | None = None, sector: str = "") -> list[tuple[date, list[str]]]:
     """(first day, companies) for each half-year, largest first, as ranked at the time."""
     first, last = SIZE[segment]

@@ -12,7 +12,7 @@ from .paths import data_dir
 SPEC: dict[str, tuple] = {
     "feed": ("public", ("public", "upstox", "kite")),
     "kite_plan": ("personal", ("personal", "connect")),  # which Zerodha app places orders
-    "test_capital": (1_000_000.0, 10_000.0, 1_000_000_000.0),
+    "test_capital": (1_000_000.0, 5_000.0, 1_000_000_000.0),
     "risk_per_trade_pct": (1.0, 0.1, 5.0),
     "max_position_pct": (15.0, 1.0, 100.0),
     "max_open_positions": (10, 1, 50),
@@ -53,6 +53,23 @@ SPEC: dict[str, tuple] = {
     "auto_large": (True,),
     "auto_mid": (True,),
     "auto_small": (True,),
+    "auto_etf": (False,),
+    "auto_penny": (False,),
+    "auto_new": (False,),
+    "auto_bond": (False,),  # bonds and funds only in the Longterm mood
+    "auto_mf": (False,),
+    # How many of each section to analyse. 0 means MAX: everything there is, also when the section grows
+    "auto_n_large": (100, 0, 5000),
+    "auto_n_mid": (150, 0, 5000),
+    "auto_n_small": (250, 0, 5000),
+    "auto_n_etf": (50, 0, 5000),
+    "auto_n_penny": (50, 0, 5000),
+    "auto_n_new": (50, 0, 5000),
+    "auto_n_bond": (50, 0, 5000),
+    "auto_n_mf": (50, 0, 5000),
+    "auto_top": (10, 1, 50),  # strongest Buys of a section that may be suggested
+    "auto_etf_real": (False,),  # ETFs begin with TEST money only
+    "auto_short": (False,),  # also short sales, in the Intraday mood, with TEST money only
     "auto_min_health": (50, 0, 100),  # business score a company needs
     "auto_min_turnover": (2.0, 0.1, 1000.0),  # crore rupees traded a day
     "auto_max_new": (3, 1, 20),  # new trades suggested a day, in each account

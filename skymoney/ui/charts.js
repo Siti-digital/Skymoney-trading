@@ -107,3 +107,34 @@ function spark(values) {
   const g = cv.getContext("2d"), lo = Math.min(...values), hi = Math.max(...values); g.scale(k, k); g.strokeStyle = css("--ink-3"); g.lineWidth = 1.5; g.beginPath();
   values.forEach((v, i) => g.lineTo(i / (values.length - 1) * (w - 2) + 1, h - 2 - (v - lo) / (hi - lo || 1) * (h - 4))); g.stroke(); return cv;
 }
+
+/* ---------- the speedometer for the votes ---------- */
+/* For the eye only: nothing in the engine reads it. `held` is a share you own or a Buy being followed, where Sell starts below 35%, as in the Live bot. */
+const needleAt = {};
+function voteZones(held) {
+  const need = S.settings.min_buy_pct, strong = need >= 80 ? (need + 100) / 2 : 80, sell = Math.min(held ? 35 : 45, need);
+  return [[0, 20, "Strong Sell", "g-ssell"], [20, sell, "Sell", "g-sell"], [sell, need, held ? "Hold" : "Watch", "g-watch"], [need, strong, "Buy", "g-buy"], [strong, 100, "Strong Buy", "g-sbuy"]];
+}
+const zoneOf = (buy, held) => voteZones(held).find(([, to]) => buy < to) || voteZones(held)[4];
+function gauge(buy, id, { size = 250, held = false, title = "Buy votes", labels = false, small = false } = {}) {
+  const make = (tag, props, ...kids) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); el.append(...kids); return el; };
+  const at = (pct, r) => { const a = Math.PI * (1 - pct / 100); return [150 + r * Math.cos(a), 122 - r * Math.sin(a)].map(x => x.toFixed(2)); }, none = buy === null || buy === undefined, zone = none ? null : zoneOf(buy, held);
+  const arc = (a, b, cls) => make("path", { d: `M${at(a + .5, 88).join(" ")}A88 88 0 0 1 ${at(b - .5, 88).join(" ")}`, class: "g-arc " + cls + (zone && zone[3] === cls ? " on" : "") });
+  const svg = make("svg", { viewBox: labels ? "0 0 300 132" : "50 22 200 108", width: size, role: "img", "aria-label": none ? `${title}: no votes` : `${title}: ${buy}%, ${zone[2]}` }, ...voteZones(held).map(([a, b, , cls]) => arc(a, b, cls)));
+  if (labels) for (const [a, b, name] of voteZones(held)) { const mid = (a + b) / 2, [x, y] = at(mid, 103), text = make("text", { x, y, class: "g-label", "text-anchor": mid < 40 ? "end" : mid > 60 ? "start" : "middle" }); text.textContent = name; svg.append(text); }
+  if (!none) {
+    const needle = make("g", { class: "needle" }, make("path", { d: "M150 118.5L78 122L150 125.5Z" }), make("circle", { cx: 150, cy: 122, r: 6 })), turn = v => needle.style.transform = `rotate(${1.8 * v}deg)`;
+    turn(needleAt[id] ?? 50); needleAt[id] = buy; requestAnimationFrame(() => requestAnimationFrame(() => turn(buy))); svg.append(needle);
+  }
+  return h("div", { class: "gauge" + (small ? " small" : "") }, small && h("span", { class: "dim" }, title), svg, h("div", { class: "g-word" }, none ? h("span", { class: "faint" }, "No votes") : [num(`${buy}%`), h("b", {}, zone[2])]));
+}
+const FEW = 9;  // of 20. In the test fewer than 1 in 10 Buys had less than this
+const familyGauges = (g, id, held) => h("div", { class: "gauges" }, [["trend", "Trend"], ["reversion", "Dip-buying"], ["flow", "Money flow"]].map(([k, title]) => gauge(g[k], `${id}:${k}`, { size: 104, title, small: true, held })));
+const sidesLine = g => { const n = g.for + g.against; return [h("p", {}, `${n} of ${g.of} strategies took a side: ${g.for} for, ${g.against} against.`), n < FEW && h("p", { class: "note warn" }, `Few strategies have an opinion here, so the ${g.buy}% rests on little. ${g.of - n} said nothing.`)]; };
+function gaugeSection(d) {
+  const r = d.row, g = d.gauge, held = !!r.owned, long = d.view.key === "6M", low = g.buy < (held ? 35 : 45);
+  return h("section", { class: "gauge-box" }, h("h2", {}, "The votes at a glance"), gauge(g.buy, r.symbol, { size: 330, held, labels: true }), sidesLine(g),
+    low && !held && h("p", { class: "note" }, `You do not own it, so this zone means: do not buy.${long ? " It is not a hint to sell short." : ""}`), held && h("p", { class: "note" }, "You own it, so Sell starts below 35%, as in the Live bot."),
+    familyGauges(g, r.symbol, held), h("p", { class: "faint" }, `Votes from ${d.view.candle}. The needle shows the votes only. The verdict above also looks at costs, the plan and safety, so the two can differ. Low volatility and Candlestick patterns belong to none of the three small gauges and count in the large one only.`),
+    h("details", {}, h("summary", { class: "dim" }, "How good are these zones?"), h("p", { class: "dim" }, S.boot.gauge_note, !long && " On 15-minute candles they were not tested.")));
+}

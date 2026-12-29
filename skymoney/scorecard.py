@@ -32,6 +32,7 @@ from .data import bars, prices, universe
 
 log = logging.getLogger("skymoney")
 GROUPS = ("large", "mid", "small")  # the sections with 19 years of tests behind them
+MORE = {"small_more": "Small caps beyond the first 250", "etf": "ETFs", "penny": "Penny stocks", "new": "New arrivals", "short": "Short sales, same day"}  # followed too, but apart: no long test stands behind them
 PLACES = 10  # shares the tested account held at once, a tenth of the money in each
 # In the tests the account was more than 20% below its best on 6 to 9 days in 100, and more
 # than 30% below on 1 in 100 (diary, test 8).
@@ -48,10 +49,10 @@ _lock = threading.Lock()
 
 def record(segment: str, rows: list[dict], panel: prices.Panel, cost: float, view: str = ranges.LONG) -> int:
     """Write down the strongest BUYs of an analysis. A share is promised once at a time."""
-    if segment not in GROUPS:
+    if segment not in GROUPS and segment not in MORE:
         return 0
     last, now = panel.close.index[-1], time.time()
-    running = {r["symbol"] for r in db.rows("SELECT symbol FROM promises WHERE status='open' AND view=?", (view,))}
+    running = {r["symbol"] for r in db.rows("SELECT symbol FROM promises WHERE status='open' AND view=? AND (segment='short')=?", (view, segment == "short"))}
     new = []
     for r in rows:
         p = r["plan"] if view != ranges.LONG else r["usual"] and r["exact"] or r["plan"]
@@ -103,16 +104,17 @@ def follow_day(x: dict, f: pd.DataFrame, nifty: pd.DataFrame) -> dict:
     factor = x["base"] / float(then.iloc[-1])
     factor = factor if abs(factor - 1) > 0.03 else 1.0
     stop, target, entry = x["stop"] / factor, x["target"] / factor, float(after["open"].iloc[0])
-    ended = day.date().isoformat()
-    if not stop < entry < target:
+    ended, way_ = day.date().isoformat(), -1 if x.get("segment") == "short" else 1  # a short sale: sold first, bought back later
+    if not way_ * stop < way_ * entry < way_ * target:
         return x | lost | {"ended": ended}
     today = f[(f.index >= after.index[0]) & (f.index < day + pd.Timedelta(hours=15, minutes=15))]
     way, at, when = "time", float(today["close"].iloc[-1]), today.index[-1]
     for t, first, high, low in today[["open", "high", "low"]].itertuples():
-        if low <= stop or high >= target:
-            way, at, when = ("stop", min(stop, first), t) if low <= stop else ("target", max(target, first), t)
+        hurt, won = (high >= stop, low <= target) if way_ < 0 else (low <= stop, high >= target)
+        if hurt or won:
+            way, at, when = ("stop", way_ * min(way_ * stop, way_ * first), t) if hurt else ("target", way_ * max(way_ * target, way_ * first), t)
             break
-    result = round(100 * (at / entry - 1 - x["cost"]), 2)
+    result = round(100 * (way_ * (at / entry - 1) - x["cost"]), 2)
     n = nifty[(nifty.index >= after.index[0]) & (nifty.index <= when)]
     return x | {"status": way, "ended": ended, "result": result, "path": {ended: result}, "nifty_result": round(100 * (float(n["close"].iloc[-1]) / float(n["open"].iloc[0]) - 1), 2) if len(n) else None}
 
@@ -241,7 +243,8 @@ def _account() -> float:
 def view(mood: str = "") -> dict:
     """Everything the page shows, for one range or for the mood the engine is in."""
     mood = mood or ranges.MOODS[config.get("mood")]
-    rows, (careful, pause) = _load(mood), limits(mood)
+    every, (careful, pause) = _load(mood), limits(mood)
+    rows, more = [x for x in every if x["segment"] in GROUPS], [x for x in every if x["segment"] in MORE]
     groups = {k: judge([x for x in rows if x["segment"] == k]) for k in GROUPS}
     whole, account = judge(rows), _account()
     curves = {k: dict(book([x for x in rows if x["segment"] == k])) for k in GROUPS}
@@ -251,8 +254,8 @@ def view(mood: str = "") -> dict:
         curve.append([d, *(round(1000 * v) for v in last.values())])  # each account starts with a pretend Rs 1 lakh
     state, why = verdict(groups, whole, account, db.cache_get(_key(mood), math.inf) or "early", mood)
     recent = [{k: x[k] for k in ("segment", "symbol", "name", "at", "price", "stop", "target", "days", "ev", "p_target", "p_stop", "status", "ended", "result", "nifty_result")} |
-              {"now": list(x["path"].values())[-1] if x["path"] else None, "passed": len(x["path"]), "full": x["full"], "end": ENDS.get(x["status"], "")} for x in reversed(rows)]
-    return {"state": state, "why": why, "groups": groups, "all": whole, "account": account, "curve": curve, "rows": recent[:200], "enough": ENOUGH, "careful": careful, "pause": pause, "at": board["at"], "view": mood}
+              {"now": list(x["path"].values())[-1] if x["path"] else None, "passed": len(x["path"]), "full": x["full"], "end": ENDS.get(x["status"], "")} for x in reversed(every)]
+    return {"state": state, "why": why, "groups": groups, "more": [{"key": k, "label": label, **judge([x for x in more if x["segment"] == k])} for k, label in MORE.items() if any(x["segment"] == k for x in more)], "all": whole, "account": account, "curve": curve, "rows": recent[:200], "enough": ENOUGH, "careful": careful, "pause": pause, "at": board["at"], "view": mood}
 
 
 def daily() -> list[str]:

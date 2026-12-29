@@ -11,6 +11,9 @@ A trade is sent only while all of this is true:
 Otherwise the trade waits, and says why. Real orders go through broker/guard.py, whose
 own limits still apply. An unclear answer is looked up and never sent a second time.
 
+Short sales, funds, bonds, penny stocks and new arrivals never reach real money here. That is
+asked when a trade is suggested, when it is looked at, and once more before it is sent.
+
 A same-day trade is also sold here: at its target, or at 3:10 pm. Its stop loss waits at
 Zerodha from the start, so it holds even when Skymoney is closed. Selling needs the same
 switch as buying. When that is off, you are told to sell it yourself.
@@ -21,12 +24,12 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from .. import bot, clock, config, db, holding
-from ..analysis import plan
+from ..analysis import locks, plan
 from ..broker import guard, kite, paper
-from ..data import feeds, indices
+from ..data import feeds, indices, watch
 from ..microstructure import features, recorder
 from ..money import rupees
 from . import accounts, market_days, proposals, store
@@ -84,7 +87,7 @@ def real_problem() -> str:
 
 def _skip(p: dict, text: str, tell) -> None:
     store.mark(p["id"], "skipped", text)
-    tell(f"{MONEY[p['mode']]}: {p['symbol']} was not {'bought' if p['side'] == 'BUY' else 'sold'}", text, "warn")
+    tell(f"{MONEY[p['mode']]}: {p['symbol']} was not {proposals.verb(p)}", text, "warn")
 
 
 def _wait(p: dict, text: str, seconds: float = 0) -> None:
@@ -100,6 +103,7 @@ def _money(x: float) -> str:
 def look(p: dict, lookup, tell) -> bool:
     """One look at one approved trade. True once it has been sent."""
     b, buy, real, symbol = p["body"], p["side"] == "BUY", p["mode"] == "power", p["symbol"]
+    short = bool(b.get("short"))
     if time.monotonic() < _rest.get(p["id"], 0):
         return False
     if p["approved_seal"] != store.seal(p):
@@ -115,6 +119,14 @@ def look(p: dict, lookup, tell) -> bool:
     if not item:
         _skip(p, "It is not trading on NSE today", tell)
         return False
+    if real and (why := proposals.real_no(b, min(b["price"], b["entry_low"] or b["price"]))):
+        _skip(p, why, tell)
+        return False
+    if item["kind"] in ("mf", "bond"):
+        return _look_income(p, item, lookup, tell)
+    if proposals.is_day(b) and not watch.of(symbol, item.get("series", "EQ"))["same_day"]:
+        _skip(p, "It may not be bought and sold on the same day any more", tell)
+        return False
     recorder.want(symbol)
     book, q = feeds.active().realtime, feeds.quotes([item], 3.0).get(symbol)
     if not q or not bot.fresh(q, clock.now()):
@@ -122,13 +134,26 @@ def look(p: dict, lookup, tell) -> bool:
         return False
     whole = book and not features.problem(q, time.time())
     price = (q.asks[0][0] if buy else q.bids[0][0]) if whole else q.price
+    if real and (why := proposals.real_no(b, min(price, q.price))):  # the price may have fallen below the line since
+        _skip(p, why, tell)
+        return False
+    if short and max(price, q.price) >= b["stop"]:
+        _skip(p, f"The price rose to {_money(q.price)}, at or above the planned stop loss of {_money(b['stop'])}", tell)
+        return False
+    if short and min(price, q.price) <= b["target"]:
+        _skip(p, f"The price is already at the target of {_money(b['target'])}", tell)
+        return False
     if buy and min(price, q.price) <= b["stop"]:
         _skip(p, f"The price fell to {_money(q.price)}, at or below the planned stop loss of {_money(b['stop'])}", tell)
         return False
     if buy and max(price, q.price) >= b["target"]:
         _skip(p, f"The price is already at the target of {_money(b['target'])}", tell)
         return False
-    if price < b["entry_low"] or buy and price > b["entry_high"]:
+    if shut := locks.now(q, watch.band(symbol)):
+        if buy or short or shut == "down":
+            _wait(p, f"It is locked at its {'lower' if shut == 'down' else 'upper'} daily limit, so {'it is not sold short' if short else 'it is not bought' if buy else 'hardly anybody buys it'}")
+            return False
+    if price < b["entry_low"] or (buy or short) and price > b["entry_high"]:
         _wait(p, f"The price, {_money(price)}, is {'below' if price < b['entry_low'] else 'above'} the range you approved")
         return False
     limit = min(b["entry_high"], plan.tick(price * 1.002, down=False)) if buy else max(b["entry_low"], plan.tick(price * 0.998))
@@ -148,26 +173,12 @@ def look(p: dict, lookup, tell) -> bool:
     except kite.KiteError as exc:
         _wait(p, f"Zerodha did not answer: {exc}", 60)
         return False
-    held, value = {h["symbol"]: h for h in acct["held"]}, b["qty"] * limit
+    held = {h["symbol"]: h for h in acct["held"]}
     if symbol in acct["waiting"]:
         _wait(p, "Another order for it is still open", 30)
         return False
-    if buy:
-        started = any(x["mode"] == p["mode"] and x["side"] == "BUY" and x["sent"] for x in store.plans(p["session"]))
-        if symbol in held:
-            _skip(p, "You already hold it now", tell)
-            return False
-        if symbol in acct["day"]:
-            _skip(p, "It is already in a same-day trade", tell)
-            return False
-        if len(set(held) | set(acct["waiting"]) | set(acct["day"])) >= config.get("max_open_positions"):
-            _wait(p, f"You are at your limit of {config.get('max_open_positions')} positions", 60)
-            return False
-        if acct["cash"] < proposals.LEAST_CASH and not started:
-            _wait(p, f"Cash is {_money(acct['cash'])}, below the {rupees(proposals.LEAST_CASH)} the automation needs", 60)
-            return False
-        if value * 1.003 > acct["cash"]:
-            _wait(p, f"Not enough cash: {_money(acct['cash'])} for an order of {_money(value)}", 60)
+    if buy or short:
+        if not _room_for(p, acct, held, b["qty"] * limit, tell):
             return False
     elif symbol not in held or held[symbol]["sellable"] < b["qty"]:
         _skip(p, "You no longer hold that many shares", tell)
@@ -176,6 +187,46 @@ def look(p: dict, lookup, tell) -> bool:
         m = features.measure(q)
         store.note("order book", p["id"], mid=round(m["mid"], 4), spread_bps=round(m["spread_bps"], 1), limit=limit)
     return (_send_real if real else _send_test)(p, item, limit, q, tell)
+
+
+def _room_for(p: dict, acct: dict, held: dict, value: float, tell) -> bool:
+    """Whether the account still has the money and a free place. A short sale needs its full
+    value set aside, as if it were bought."""
+    started = any(x["mode"] == p["mode"] and (x["side"] == "BUY" or x["body"].get("short")) and x["sent"] for x in store.plans(p["session"]))
+    if p["symbol"] in held:
+        _skip(p, "You hold it now, so it is not sold short" if p["body"].get("short") else "You already hold it now", tell)
+    elif p["symbol"] in acct["day"]:
+        _skip(p, "It is already in a same-day trade", tell)
+    elif len(set(held) | set(acct["waiting"]) | set(acct["day"])) >= config.get("max_open_positions"):
+        _wait(p, f"You are at your limit of {config.get('max_open_positions')} positions", 60)
+    elif acct["cash"] < proposals.LEAST_CASH and not started:
+        _wait(p, f"Cash is {_money(acct['cash'])}, below the {rupees(proposals.LEAST_CASH)} the automation needs", 60)
+    elif value * 1.003 > acct["cash"]:
+        _wait(p, f"Not enough cash: {_money(acct['cash'])} for an order of {_money(value)}", 60)
+    else:
+        return True
+    return False
+
+
+def _look_income(p: dict, item: dict, lookup, tell) -> bool:
+    """A bond or a fund, with TEST money only. It has one official price a day, and gets the next one."""
+    b = p["body"]
+    if p["mode"] != "test":  # already refused above. Never let this path reach a broker
+        return False
+    acct = accounts.read("test", lookup)
+    if p["symbol"] in acct["waiting"]:
+        _wait(p, "Another order for it is still open", 30)
+        return False
+    if not _room_for(p, acct, {h["symbol"]: h for h in acct["held"]}, b["qty"] * item["close"] * 1.02, tell) or not store.claim(p["id"]):
+        return False
+    try:
+        out = paper.place(item, "BUY", b["qty"], "MARKET", None, "CNC", None, None, None)
+    except paper.OrderError as exc:
+        store.mark(p["id"], "failed", str(exc))
+        tell(f"TEST: {p['symbol']} was not sent", str(exc), "bad")
+        return False
+    store.mark(p["id"], "sent", "Order placed. It is filled at the next official price, after the market closes", order_id=str(out["id"]))
+    return True
 
 
 def _why(b: dict) -> dict | None:
@@ -187,7 +238,7 @@ def _send_test(p: dict, item: dict, limit: float, q, tell) -> bool:
     if not store.claim(p["id"]):
         return False
     try:
-        out = paper.place(item, p["side"], b["qty"], "LIMIT", limit, b.get("product", "CNC"), b["stop"], b["target"], _why(b))
+        out = paper.place(item, p["side"], b["qty"], "LIMIT", limit, b.get("product", "CNC"), b["stop"], b["target"], _why(b), short=bool(b.get("short")))
     except paper.OrderError as exc:
         store.mark(p["id"], "failed", str(exc))
         tell(f"TEST: {p['symbol']} was not sent", str(exc), "bad")
@@ -198,6 +249,9 @@ def _send_test(p: dict, item: dict, limit: float, q, tell) -> bool:
 
 def _send_real(p: dict, item: dict, limit: float, q, tell) -> bool:
     b = p["body"]
+    if why := proposals.real_no(b, min(q.price, limit)):  # the last look before anything can reach Zerodha
+        _skip(p, why, tell)
+        return False
     try:
         t = guard.prepare(item, p["side"], b["qty"], "LIMIT", limit, b.get("product", "CNC"), b["stop"], b["target"], q, _why(b), auto=True)
     except (guard.GuardError, kite.KiteError) as exc:  # nothing has been sent
@@ -231,7 +285,7 @@ def _send_real(p: dict, item: dict, limit: float, q, tell) -> bool:
 def _finish(p: dict, filled: float, fill: float, tell, short_of: str = "") -> None:
     mid = next((h["detail"].get("mid") for h in reversed(store.history(p["id"])) if h["event"] == "order book"), None)
     cost = recorder.cost(p["side"], fill, mid) if mid else None
-    text = f"{'Bought' if p['side'] == 'BUY' else 'Sold'} {filled:g} at {_money(fill)}" + (f". {short_of}" if short_of else "")
+    text = f"{'Bought' if p['side'] == 'BUY' else 'Sold short' if p['body'].get('short') else 'Sold'} {filled:g} at {_money(fill)}" + (f". {short_of}" if short_of else "")
     if cost is not None:
         text += f". That is {abs(cost) / 100:.2f}% {'worse' if cost > 0 else 'better'} than the middle price just before"
         store.note("cost of the fill", p["id"], bps=cost)
@@ -283,7 +337,7 @@ def _follow_test(p: dict, tell, last_call: bool) -> None:
         _finish(p, o["qty"], o["fill"], tell)
     elif o["status"] != "PENDING":
         _skip(p, o["note"], tell)
-    elif _over(p, last_call):
+    elif _over(p, last_call) and o["kind"] not in ("mf", "bond"):  # those are filled after the close
         try:
             paper.cancel(o["id"])
         except paper.OrderError:  # it filled this very moment: the next look sees that
@@ -319,9 +373,11 @@ def _follow_real(p: dict, book: list[dict], lookup, tell, last_call: bool) -> No
 # ---------- selling same-day trades ----------
 
 def close_day(lookup, tell, at) -> None:
-    """Every same-day trade that was bought today: sell it when it is time, and write down how it ended."""
-    for p in store.plans(at.date().isoformat(), "done"):
-        if p["side"] == "BUY" and proposals.is_day(p["body"]):
+    """Every same-day trade of today: end it when it is time, and write down how it ended. One
+    that was locked at its daily limit can last longer in the TEST account, so those are followed for some days."""
+    today, since = at.date().isoformat(), (at.date() - timedelta(days=10)).isoformat()
+    for p in store.plans(None, "done"):
+        if (p["side"] == "BUY" or p["body"].get("short")) and proposals.is_day(p["body"]) and (p["session"] == today or p["mode"] == "test" and p["session"] > since):
             _guarded(_close_test if p["mode"] == "test" else _close_real, p, lookup, tell, at)
 
 
@@ -331,12 +387,13 @@ def _closed(p: dict, text: str, tell, good: bool | None = None) -> None:
 
 
 def _close_test(p: dict, lookup, tell, at) -> None:
-    """The TEST account sells by itself at the stop, the target or 3:15 pm."""
+    """The TEST account closes it by itself at the stop, the target or 3:15 pm."""
+    way = "BUY" if p["body"].get("short") else "SELL"
     if db.one("SELECT 1 AS x FROM positions WHERE symbol=? AND product='MIS'", (p["symbol"],)):
         return
-    sold = db.one("SELECT SUM(qty) AS n, SUM(qty*fill) AS v, SUM(pnl) AS pnl, MAX(note) AS note FROM orders WHERE symbol=? AND side='SELL' AND product='MIS' AND status='FILLED' AND id>?", (p["symbol"], int(p["order_id"] or 0)))
+    sold = db.one("SELECT SUM(qty) AS n, SUM(qty*fill) AS v, SUM(pnl) AS pnl, MAX(note) AS note FROM orders WHERE symbol=? AND side=? AND product='MIS' AND status='FILLED' AND id>?", (p["symbol"], way, int(p["order_id"] or 0)))
     if sold["n"]:
-        _closed(p, f"Sold {sold['n']:g} at {_money(sold['v'] / sold['n'])}: {sold['note'].lower()}. Result after costs {_money(sold['pnl'])}", tell, sold["pnl"] > 0)
+        _closed(p, f"{'Bought back' if way == 'BUY' else 'Sold'} {sold['n']:g} at {_money(sold['v'] / sold['n'])}: {sold['note'].lower()}. Result after costs {_money(sold['pnl'])}", tell, sold["pnl"] > 0)
     else:
         _closed(p, "The TEST account was reset", tell)
 

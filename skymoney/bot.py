@@ -10,7 +10,9 @@ votes fall below 35% (diary, test 7). Then it says Sell for the rest of that day
 
 In the Intraday mood the strategies read 15-minute candles instead, so they run when one
 closes and not every minute. A Buy is then for the same day: it is not given after 2:30 pm,
-and it ends at its stop, at its target, when the votes turn, or at 3:15 pm. What the bot
+and it ends at its stop, at its target, when the votes turn, or at 3:15 pm. There the bot
+also says Short sale: sell first, buy back the same day. It is followed in the same way,
+turned around, and its results are counted apart from the Buys. What the bot
 said in the other mood is kept, and is taken up again when you switch back.
 
 It only talks. It makes no trades, not even virtual ones, and nothing here can reach
@@ -28,8 +30,8 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from . import backtest, brain, clock, config, db, holding, scanner
-from .analysis import ensemble, fundamentals, ranges
-from .data import bars, feeds, funds, indices, news, prices, universe
+from .analysis import ensemble, fundamentals, locks, ranges
+from .data import bars, feeds, funds, indices, news, prices, universe, watch
 from .data.prices import FIELDS, INDEX, Panel
 from .money import rupees
 
@@ -40,6 +42,7 @@ LEAVE = round(100 * backtest.LEAVE)  # buy votes, in %, below which a Buy is ove
 ASKS = 10  # AI questions a day
 MOST_AROUND = 190  # shares and neighbours in the Intraday mood: each costs a request for today's candles
 LAST_BUY = 14 * 60 + 30  # no same-day Buy after 2:30 pm
+SAID = {"SHORT": "Short sale", "COVER": "Buy back"}
 WATCHED = 10.0  # the page counts as open for this long after it last asked
 # Usual share of a day's trading done by the end of each 15-minute candle.
 # Measured on 60 mid caps through 2025.
@@ -155,10 +158,20 @@ def reached(p: Panel, symbol: str, call: dict, at: dict) -> tuple[str, float]:
     return ("time", float(p.close[symbol].iloc[-1])) if holding.sessions_since(call["at"]) >= call["days"] else ("", 0.0)
 
 
+def result(call: dict, at: dict, price: float) -> float:
+    """How a Buy or a short sale ended, in % before costs. A short sale gains when the price falls."""
+    return (-100 if call.get("short") else 100) * (price / at["price"] - 1)
+
+
 def ending(way: str, call: dict, at: dict, price: float, buy: int) -> str:
+    if call.get("short"):
+        why = {"stop": f"The price rose to the stop of {rupees(at['stop'], 2)}", "target": f"The price fell to the target of {rupees(at['target'], 2)}",
+               "time": "A short sale is bought back by 3:15 pm", "votes": f"Sell votes fell to {100 - buy}%, below the {LEAVE}% needed to keep it"}[way]
+        gain = result(call, at, price)
+        return f"{why}. The short sale of {_date(call['at'])} at {rupees(at['price'], 2)} ended with a {'gain' if gain >= 0 else 'loss'} of {abs(gain):.1f}%, before costs"
     why = {"stop": f"The price reached the stop of {rupees(at['stop'], 2)}", "target": f"The price reached the target of {rupees(at['target'], 2)}",
            "time": "A same-day trade ends by 3:15 pm" if call["days"] == 1 else f"The planned {call['days']} trading days are over", "votes": f"Buy votes fell to {buy}%, below the {LEAVE}% needed to keep it"}[way]
-    gain = 100 * (price / at["price"] - 1)
+    gain = result(call, at, price)
     return f"{why}. The Buy of {_date(call['at'])} at {rupees(at['price'], 2)} ended {abs(gain):.1f}% {'higher' if gain >= 0 else 'lower'}, before costs"
 
 
@@ -222,16 +235,17 @@ def _switch(view: str) -> None:
 
 
 def reached_today(f: pd.DataFrame, call: dict, at: dict, now: datetime) -> tuple[str, float]:
-    """The same for a same-day Buy, on the 15-minute candles since it was given."""
+    """The same for a same-day Buy or short sale, on the 15-minute candles since it was given."""
+    side = -1 if call.get("short") else 1
     born = pd.Timestamp(datetime.fromtimestamp(call["at"], clock.IST).replace(tzinfo=None))
     end = born.normalize() + pd.Timedelta(hours=15, minutes=15)
     start = born.floor("15min")  # most are given just as a candle closes. In the middle of one, that one does not count
     seen = f[(f.index >= (start if born - start < pd.Timedelta(seconds=120) else start + pd.Timedelta(minutes=CANDLE))) & (f.index < end)]
     for first, high, low in seen[["open", "high", "low"]].itertuples(index=False):
-        if low <= at["stop"]:
-            return "stop", min(at["stop"], first)
-        if high >= at["target"]:
-            return "target", max(at["target"], first)
+        if (high >= at["stop"]) if side < 0 else (low <= at["stop"]):
+            return "stop", side * min(side * at["stop"], side * first)
+        if (low <= at["target"]) if side < 0 else (high >= at["target"]):
+            return "target", side * max(side * at["target"], side * first)
     over = pd.Timestamp(now.replace(tzinfo=None)) >= end
     return ("time", float(seen["close"].iloc[-1]) if len(seen) else at["price"]) if over else ("", 0.0)
 
@@ -240,16 +254,22 @@ def word(row: dict, saved: dict, at: dict | None, own: bool, today: date) -> tup
     """What one look says about one share, and why. `saved` is its line in the list, `at` the
     levels of the Buy it follows, and `own` whether the share is in your portfolio."""
     votes = f"buy votes are {row['buy']}%"
+    if at and json.loads(saved["call"]).get("short"):
+        return "SHORT", f"Sold short on {_date(json.loads(saved['call'])['at'])} at {rupees(at['price'], 2)}. Now sell votes are {100 - row['buy']}%. Buy it back below {LEAVE}%, at its stop, at its target or by 3:15 pm"
     if at:
         if saved["signal"] == "BUY" and row["buy"] >= config.get("min_buy_pct") and not own:
             return "BUY", saved["why"]
         return "HOLD", f"It gave a Buy on {_date(json.loads(saved['call'])['at'])} at {rupees(at['price'], 2)}. Now {votes}. It turns to Sell below {LEAVE}%, at its stop or at its target"
     if saved["ended"] and datetime.fromtimestamp(saved["ended"], clock.IST).date() == today:
-        return "SELL", saved["why"]  # no new Buy on the same day
+        return "COVER" if saved["signal"] == "COVER" else "SELL", saved["why"]  # nothing new on the same day
     if own:
         if row["buy"] < LEAVE:
             return "SELL", f"Buy votes fell to {row['buy']}%, below the {LEAVE}% needed to keep it"
         return "HOLD", f"You own it, and {votes}. This turns to Sell below {LEAVE}%"
+    if row["action"] == "SELL" and row.get("view", ranges.LONG) != ranges.LONG and row.get("short"):
+        if row["kind"] == "equity" and (odd := universe.risky(row["symbol"], row["price"])):
+            return "WATCH", f"Votes say sell, but it is not one to sell short. {odd}: it can lock at its daily limit, and then you cannot buy it back"
+        return "SHORT", f"{row['action_why']}. If it locks at its upper daily limit, you cannot buy it back"
     return row["action"], row["action_why"]
 
 
@@ -277,6 +297,7 @@ def look(quotes: dict, at: datetime, candle: bool, tell=lambda text, tone="good"
         s = scanner.Scan()
         s.view, s.bars = g.view, short.get(seg)
         s.segment, s.items, s.health, s.news, s.lesson, s.panel = seg, g.items, g.health, g.news, g.lesson, unfinished(g.panel, quotes, at)
+        s.locks = locks.recent(g.panel, {k: watch.band(k) for k in g.mine})  # finished days only. Today's price is looked at live
         scanner._signals(s, "etf" if seg == "etf" else "equity")
         navs = funds.nav_by_isin() if candle and seg == "etf" else {}
         for symbol in g.mine:
@@ -286,7 +307,8 @@ def look(quotes: dict, at: datetime, candle: bool, tell=lambda text, tone="good"
                     _rows[symbol] = old | {"symbol": symbol, "name": g.items[symbol]["name"], "price": quotes[symbol].price, "levels": None, "leaning": ""}
                 continue
             votes = ensemble.votes(s.signals, symbol)
-            sides = {"for": sum(1 for v in votes if (v["score"] or 0) > 0.1), "against": sum(1 for v in votes if (v["score"] or 0) < -0.1)}
+            needles = ensemble.gauge(votes)
+            sides = {"for": needles["for"], "against": needles["against"], "gauge": needles}
             if candle or not old.get("row"):
                 row = scanner._row(s, g.items[symbol], quotes, navs, None)
             else:  # between candles only the votes move
@@ -302,21 +324,27 @@ def look(quotes: dict, at: datetime, candle: bool, tell=lambda text, tone="good"
                                        "buy": row["buy"], "leaning": ""}
                 call = json.loads(saved["call"]) if saved["call"] else None
                 lines = levels(g.panel.close[symbol], call) if call else None
-                _rows[symbol]["levels"] = lines
+                _rows[symbol].update(levels=lines, shorted=bool(call and call.get("short")))
                 if not candle:
                     _rows[symbol]["leaning"] = _lean(row, saved, bool(call), symbol in _yours)
                     continue
                 if call:
                     way, price = reached_today(s.bars.frame(symbol), call, lines, at) if day else reached(s.panel, symbol, call, lines)
-                    if not way and row["buy"] < LEAVE:
+                    if not way and (100 - row["buy"] if call.get("short") else row["buy"]) < LEAVE:
                         way, price = "votes", row["price"]
                     if way:
-                        _change(saved, "SELL", ending(way, call, lines, price, row["buy"]), price, stamp, tell, over=True)
+                        _change(saved, "COVER" if call.get("short") else "SELL", ending(way, call, lines, price, row["buy"]), price, stamp, tell, over=True, ended=(call, result(call, lines, price)))
                         continue
                 now, why = word(row, saved, lines, symbol in _yours, at.date())
                 fresh_call = None
                 if day and now == "BUY" and not call and quotes and at.hour * 60 + at.minute > LAST_BUY:
                     now, why = "WATCH", "Votes say buy, but it is too late in the day for a new same-day trade"
+                if now == "SHORT" and not call and quotes and at.hour * 60 + at.minute > LAST_BUY:
+                    now, why = "WATCH", "Votes say sell, but it is too late in the day for a new short sale"
+                if now == "SHORT" and not call and quotes:
+                    p = row["short"]
+                    fresh_call = {"at": stamp, "price": row["price"], "stop": p["stop"], "target": p["target"], "days": 1, "base": last, "day": g.panel.close.index[-1].date().isoformat(), "short": True}
+                    _rows[symbol].update(levels={k: fresh_call[k] for k in ("price", "stop", "target")}, shorted=True)
                 if now == "BUY" and not call and (quotes or not day):  # a same-day Buy starts only while the market is open
                     p = row["plan"] if day else row["usual"] and row["exact"] or row["plan"]
                     fresh_call = {"at": stamp, "price": row["price"], "stop": p["stop"], "target": p["target"], "days": p["max_days"], "base": last, "day": g.panel.close.index[-1].date().isoformat()}
@@ -333,13 +361,14 @@ def _lean(row: dict, saved: dict, called: bool, own: bool) -> str:
     now = signal
     if called or own and signal == "HOLD":
         now = "SELL" if row["buy"] < LEAVE else "HOLD" if row["buy"] < need else signal
-    elif signal == "WATCH" and row["buy"] >= need and p and p["ev_pct"] > 0 and not row["trend"].get("erratic"):
+    elif signal == "WATCH" and row["buy"] >= need and p and p["ev_pct"] > 0 and not row["trend"].get("erratic") and not row["lock"]["why"]:
         now = "BUY"
     return now if now != signal else ""
 
 
-def _change(saved: dict, now: str, why: str, price: float, at: float, tell, call: dict | None = None, over: bool = False) -> None:
-    """Save the word for one share. If it is a new one, write it down and tell the user."""
+def _change(saved: dict, now: str, why: str, price: float, at: float, tell, call: dict | None = None, over: bool = False, ended: tuple[dict, float] | None = None) -> None:
+    """Save the word for one share. If it is a new one, write it down and tell the user.
+    `ended` is the Buy or short sale that is over now, with its result."""
     symbol, was, known = saved["symbol"], saved["signal"], _rows[saved["symbol"]]
     with db.tx() as c:
         c.execute("UPDATE bot_watch SET signal=?, why=?, since=? WHERE symbol=?", (now, why, at if now != was else saved["since"], symbol))
@@ -347,16 +376,19 @@ def _change(saved: dict, now: str, why: str, price: float, at: float, tell, call
             c.execute("UPDATE bot_watch SET call=?, ended=? WHERE symbol=?", (json.dumps(call) if call else None, at if over else 0, symbol))
         if not was or now == was:
             return
-        n = c.execute("INSERT INTO bot_log(at,symbol,was,now,price,buy,why,view) VALUES(?,?,?,?,?,?,?,?)", (at, symbol, was, now, price, known["row"]["buy"], why, saved["view"])).lastrowid
+        n = c.execute("INSERT INTO bot_log(at,symbol,was,now,price,buy,why,view,gain,short) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (at, symbol, was, now, price, known["row"]["buy"], why, saved["view"], round(ended[1], 3) if ended else None, int(bool(ended and ended[0].get("short"))))).lastrowid
     if over:
         known["levels"] = None
-    if now not in ("BUY", "SELL"):
+    if now not in ("BUY", "SELL", "SHORT", "COVER"):
         return
-    tell(f"Live bot: {symbol} changed from {was.title()} to {now.title()} at {rupees(price, 2)}", "good" if now == "BUY" else "bad")
+    tell(f"Live bot: {symbol} changed from {SAID.get(was, was.title())} to {SAID.get(now, now.title())} at {rupees(price, 2)}", "good" if now in ("BUY", "COVER") else "bad")
+    if now == "COVER":
+        return
     if config.get("bot_ai") and config.get("ai_enabled"):
         # To the AI a SELL means a same-day short sale. The end of a Buy is not one, and
         # neither is a SELL on a share you own, so it is not told the word for those.
-        _ask.append((n, known["row"] | {"action": now, "action_why": why, "owned": over or symbol in _yours}, known["scan"]))
+        _ask.append((n, known["row"] | {"action": "SELL" if now == "SHORT" else now, "action_why": why, "owned": over or symbol in _yours}, known["scan"]))
 
 
 def ask_next() -> bool:
@@ -389,14 +421,17 @@ def pulse(quotes: dict, at: datetime, tell=lambda text, tone="good": None) -> No
             if r is None:
                 continue
             r.update(price=q.price, day=100 * (q.price / q.prev_close - 1) if q.prev_close else 0.0, ts=q.ts,
-                     locked="up" if q.upper and q.price >= q.upper else "down" if q.lower and q.price <= q.lower else "")
+                     locked=locks.now(q, watch.band(symbol)))
             lines = r.get("levels")
-            if not lines or not fresh(q, at) or lines["stop"] < q.price < lines["target"]:
+            if not lines or not fresh(q, at) or min(lines["stop"], lines["target"]) < q.price < max(lines["stop"], lines["target"]):
                 continue
             saved = db.one("SELECT * FROM bot_watch WHERE symbol=?", (symbol,))
             call = json.loads(saved["call"]) if saved and saved["call"] else None
             if call and q.ts > call["at"]:
-                _change(saved, "SELL", ending("stop" if q.price <= lines["stop"] else "target", call, lines, q.price, r["buy"]), q.price, q.ts, tell, over=True)
+                short = bool(call.get("short"))
+                way = "stop" if (q.price >= lines["stop"] if short else q.price <= lines["stop"]) else "target"
+                stuck = f". It is locked at its {'upper' if short else 'lower'} daily limit, so {'it may not be bought back' if short else 'a sale may not go through'} now" if r["locked"] == ("up" if short else "down") else ""
+                _change(saved, "COVER" if short else "SELL", ending(way, call, lines, q.price, r["buy"]) + stuck, q.price, q.ts, tell, over=True, ended=(call, result(call, lines, q.price)))
     board.update(at=time.time())
 
 
@@ -536,10 +571,11 @@ def view() -> dict:
     _asked, at, out = time.time(), clock.now(), []
     for w in watching():
         r = _rows.get(w["symbol"], {})
-        out.append({"symbol": w["symbol"], **{k: w[k] for k in ("signal", "since", "why")}, **{k: r.get(k) for k in ("name", "price", "day", "ts", "locked", "buy", "for", "against", "leaning", "levels")}})
+        out.append({"symbol": w["symbol"], **{k: w[k] for k in ("signal", "since", "why")}, **{k: r.get(k) for k in ("name", "price", "day", "ts", "locked", "buy", "for", "against", "gauge", "leaning", "levels", "shorted")}})
     midnight = at.replace(hour=0, minute=0, second=0).timestamp()
     return {"view": scanner.mood(), "on": config.get("bot_on"), "ai": config.get("bot_ai"), "open": board["open"] and clock.is_session_time(at), "stage": board["stage"], "error": problem() or board["error"], "at": board["at"], "looked": board["looked"],
             "every": pause(), "next": next_candle(at), "most": MOST, "asks": ASKS, "rows": out,
+            "ended": [dict(x) for x in db.rows("SELECT short, COUNT(*) AS n, AVG(gain) AS mean, SUM(gain>0) AS up FROM bot_log WHERE gain IS NOT NULL AND view=? GROUP BY short", (scanner.mood(),))],
             "changes": db.one("SELECT COUNT(*) AS n FROM bot_log WHERE at>=?", (midnight,))["n"], "log": db.rows("SELECT * FROM bot_log ORDER BY id DESC LIMIT 60")}
 
 

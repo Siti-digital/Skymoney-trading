@@ -154,6 +154,9 @@ def calibrate(p: Panel, sig: Signals, cost: float, bins=8, upto: int | None = No
     return Calibration(edges, np.array(hit), base_mean + np.array(lead), base_hit, len(x), np.array(lead))
 
 
+SIDE = 0.1  # a score further from zero than this counts as taking a side
+
+
 def buy_share(bull, bear):
     """The buy side's share of the votes that took a side, for one share or a whole
     table. The small constant stops one lone vote reading as 100%."""
@@ -176,6 +179,19 @@ def three_way(bull: float, bear: float, hold: float, extra_sell=0.0, extra_hold=
     t = b + h + s
     buy, sell = round(100 * b / t), round(100 * s / t)
     return buy, 100 - buy - sell, sell
+
+
+def gauge(said: list[dict]) -> dict:
+    """What the speedometers show, from the list that votes() gives: the buy share within each
+    family of strategies, with the weights of the main vote, and how many took a side. It is
+    for the eye only. Nothing in the engine reads it."""
+    out: dict = {"for": sum(1 for v in said if (v["score"] or 0) > SIDE), "against": sum(1 for v in said if (v["score"] or 0) < -SIDE), "of": len(said)}
+    for family in ("trend", "reversion", "flow"):
+        mine = [v for v in said if v.get("family") == family and v["score"] is not None and v["weight"] > 0]
+        total = sum(v["weight"] for v in mine)
+        bull, bear = (sum(v["weight"] * max(0.0, way * v["score"]) for v in mine) / total if total else math.nan for way in (1, -1))
+        out[family] = split_votes(bull, bear)[0] if total else None
+    return out
 
 
 def votes(sig: Signals, symbol: str) -> list[dict]:

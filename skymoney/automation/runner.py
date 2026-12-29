@@ -104,7 +104,9 @@ def _suggest(session: str, found: dict, modes) -> None:
         count += n
         lines.append(text)
     day, short = proposals.day_name(session), [r["symbol"] for r in found["picks"]]
-    text = f"Looked at {found['analysed']} companies: {found['buys']} have a BUY signal and {found['qualified']} qualify. {' '.join(lines)}"
+    n = found.get("shorts") or 0
+    more = f", and {n} short sale{'s' if n != 1 else ''}" if n else ""
+    text = f"Looked at {found['analysed']:,}: {found['buys']} have a BUY signal and {found['qualified']} qualify{more}. {' '.join(lines)}"
     if found["problems"]:
         text += f" Problems: {'; '.join(found['problems'])}."
     if any(p["ai"]["status"] == "incomplete" for p in found["picks"]):
@@ -126,8 +128,9 @@ def _for(session: str, mode: str, picks: list[dict]) -> tuple[int, str]:
             return 0, f"{name}: {text}."
         held = [h for h in acct["held"] if h["kind"] in ("equity", "etf")]
         sells = proposals.sales(scanner.review(held), acct) if held else []
-        buys, left = proposals.fit(mode, picks, acct)
-        proposals.save(session, mode, [*sells, *buys])
+        new, left = proposals.fit(mode, picks, acct)
+        proposals.save(session, mode, [*sells, *new])
+        shorts, buys = [x for x in new if x.get("short")], [x for x in new if not x.get("short")]
     except scanner.Stopped:
         store.end(session, stage, "stopped", "You stopped it")
         raise
@@ -139,8 +142,8 @@ def _for(session: str, mode: str, picks: list[dict]) -> tuple[int, str]:
         store.end(session, stage, "failed", str(exc)[:300] or type(exc).__name__)
         return 0, f"{name}: the trades could not be prepared."
     store.end(session, stage, "done", "", {"cash": acct["cash"], "total": acct["total"], "held": len(acct["held"]), "left_out": left})
-    parts = [f"{len(xs)} to {word} ({', '.join(x['symbol'] for x in xs)})" for xs, word in ((buys, "buy"), (sells, "sell")) if xs]
-    return len(buys) + len(sells), f"{name}: {' and '.join(parts) or 'nothing fits'}."
+    parts = [f"{len(xs)} to {word} ({', '.join(x['symbol'] for x in xs)})" for xs, word in ((buys, "buy"), (sells, "sell"), (shorts, "sell short for the same day")) if xs]
+    return len(new) + len(sells), f"{name}: {' and '.join(parts) or 'nothing fits'}."
 
 
 def _late_half(at: datetime) -> str | None:
@@ -157,7 +160,7 @@ def _late_half(at: datetime) -> str | None:
 def mood_changed() -> None:
     """Suggestions of the other mood are taken back, also approved ones, as long as they were
     not sent. Holdings and orders on their way are left alone."""
-    gone = [p for p in store.plans(None, *store.OPEN) if p["side"] == "BUY" and proposals.is_day(p["body"]) != proposals.day_mood()]
+    gone = [p for p in store.plans(None, *store.OPEN) if (p["side"] == "BUY" or p["body"].get("short")) and proposals.is_day(p["body"]) != proposals.day_mood()]
     for p in gone:
         store.mark(p["id"], store.WITHDRAWN, "You changed the mood of the engine")
     if gone:
@@ -235,7 +238,7 @@ def step(at: datetime) -> None:
     if market_days.is_session(today):
         execution.close_day(_lookup, tell, at)  # a same-day trade must end today, whatever the switches say
     for p in store.expire():
-        tell(f"{execution.MONEY[p['mode']]}: {p['symbol']} was not {'bought' if p['side'] == 'BUY' else 'sold'}", p["note"], "warn")
+        tell(f"{execution.MONEY[p['mode']]}: {p['symbol']} was not {proposals.verb(p)}", p["note"], "warn")
     if not on:
         return
     if time.monotonic() - _days > 6 * 3600 or not _days:

@@ -9,7 +9,7 @@ from ..data import universe
 
 def sectors() -> dict[str, str]:
     out: dict[str, str] = {}
-    for seg in universe.SIZE:
+    for seg in (*universe.SIZE, "etf"):
         try:
             out |= {r["symbol"]: r["sector"] for r in universe.members(seg)}
         except Exception:  # a list that cannot be read only makes the sector limit less exact
