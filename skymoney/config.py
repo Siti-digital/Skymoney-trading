@@ -41,6 +41,7 @@ SPEC: dict[str, tuple] = {
     "power_max_daily_loss": (5_000.0, 100.0, 10_000_000.0),
     "movers_every": (300, 1, 3600),  # seconds between refreshes of Top Performers
     "movers_show": (10, 10, 20),
+    "side_width": (0, 0, 4000),  # the details pane, in pixels. 0: the usual width
     "bot_on": (False,),  # the live bot, which only shows signals
     "bot_ai": (True,),  # ask the AI about a new BUY or SELL
     "kite_callback_port": (5010, 1024, 65535),

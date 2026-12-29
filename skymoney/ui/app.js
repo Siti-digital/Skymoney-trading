@@ -113,7 +113,8 @@ function searchBox(slot, id, hint, label, open, only) {
 function openFound(r) { go(r.segment); r.kind === "index" ? selectIndex(r.symbol) : select(r.symbol); }
 function drawNav() {
   const item = (key, label) => h("button", { "aria-current": S.view === key ? "page" : null, onclick: () => go(key) }, label);
-  put($("nav"), item("movers", "Top performers"), ...Object.entries(S.boot.segments).map(([k, v]) => item(k, v)), item("index", "Index"), h("hr"), item("portfolio", "Portfolio"), item("automation", "Automation"), item("bot", "Live bot"), item("momentum", "Momentum"), item("backtest", "Backtest"), item("score", "Scorecard"), item("settings", "Settings"));
+  put($("nav"), item("movers", "Top performers"), ...Object.entries(S.boot.segments).map(([k, v]) => item(k, v)), item("index", "Index"), h("hr"), item("portfolio", "Portfolio"), item("automation", "Automation"), item("bot", "Live bot"), item("momentum", "Momentum"), item("backtest", "Backtest"), item("score", "Scorecard"), item("settings", "Settings"),
+    h("p", { class: "maker" }, "Developed by:", h("b", {}, "Kunal Kashyap"), "Entrepreneur & Builder", h("br"), "Founder & CEO, Campus2Job"));
 }
 function go(view) { S.view = view; S.sort = ["", 0]; S.shown = 0; closeSide(); drawNav(); draw(); }
 function draw() { ({ portfolio: drawPortfolio, momentum: drawMomentum, backtest: drawBacktest, score: drawScore, settings: drawSettings, index: drawIndex, movers: drawMovers, bot: drawBot, automation: drawAutomation }[S.view] || drawScan)(); }
@@ -329,7 +330,24 @@ async function selectIndex(name) {
 }
 
 /* ---------- detail ---------- */
-function closeSide() { S.sel = null; S.detail = null; $("side").hidden = true; document.body.classList.remove("open"); clearInterval(S.quoteTimer); }
+/* The details pane keeps at least SIDE_LEAST, and the list LIST_LEAST. Dragged further than that, the pane covers the list. */
+const SIDE_LEAST = 340, LIST_LEAST = 320;
+function sideWidth(px) {
+  const most = innerWidth - $("nav").offsetWidth - LIST_LEAST, full = px > most + LIST_LEAST / 3, body = document.body; body.classList.toggle("full", full);
+  if (!full) { S.settings.side_width = px ? Math.round(Math.min(most, Math.max(SIDE_LEAST, px))) : 0; if (px) body.style.setProperty("--side", S.settings.side_width + "px"); else body.style.removeProperty("--side"); }
+  const b = $("wide"); if (b) { b.textContent = full ? "⇥" : "⇤"; b.title = full ? "Show the list again" : "Cover the list"; b.setAttribute("aria-label", b.title); }
+}
+const keepWidth = () => { if (!document.body.classList.contains("full")) ask("save_settings", { side_width: S.settings.side_width }).catch(() => {}); };
+const sideFull = on => sideWidth(on ? Infinity : S.settings.side_width);
+function gripReady() {
+  const g = $("grip"), body = document.body; g.title = "Drag to change the width. Double-click for the usual width"; sideWidth(S.settings.side_width);
+  g.addEventListener("pointerdown", e => { if (e.button) return; e.preventDefault(); g.focus(); g.setPointerCapture(e.pointerId); body.classList.add("dragging"); });
+  g.addEventListener("pointermove", e => { if (body.classList.contains("dragging")) sideWidth(Math.max(1, innerWidth - e.clientX)); });
+  g.addEventListener("lostpointercapture", () => { body.classList.remove("dragging"); keepWidth(); });
+  g.addEventListener("dblclick", () => { sideWidth(0); keepWidth(); });
+  g.addEventListener("keydown", e => { const step = { ArrowLeft: 40, ArrowRight: -40 }[e.key]; if (!step) return; e.preventDefault(); const full = body.classList.contains("full"); if (full) { if (step < 0) sideFull(false); } else sideWidth($("side").offsetWidth + step); keepWidth(); });
+}
+function closeSide() { S.sel = null; S.detail = null; $("side").hidden = true; document.body.classList.remove("open"); sideFull(false); clearInterval(S.quoteTimer); }
 async function select(symbol, board = false, view = "", style = "") {
   S.sel = symbol; S.form = {}; document.querySelectorAll("tr.pick").forEach(t => t.setAttribute("aria-selected", String(t.dataset.symbol === symbol)));
   if (!board && !view && !(S.results?.segment === S.view && S.rows.some(r => r.symbol === symbol))) return drawPreview(symbol);
@@ -358,7 +376,7 @@ function rangeNote(d) {
   if (need !== v.key) return h("div", { class: "note warn" }, h("p", {}, `The votes above come from ${v.candle}, for the next ${v.next}. For ${periodName(k)} the strategies should read ${r.candle}, and may say something else.`), h("button", { class: "btn main", disabled: S.state.job.running, onclick: e => runRange(d.row.symbol, k, e.target) }, `Analyse for ${periodName(k)}`));
   return v.key !== d.base ? h("p", { class: "note" }, `Analysed on ${v.candle}${candleTo(v)}. `, h("button", { class: "link", onclick: () => select(d.row.symbol, d.board) }, `Back to the ${S.boot.ranges[d.base].label} view`)) : null;
 }
-const closeButton = () => h("button", { class: "btn small", "aria-label": "Close details", onclick: () => { closeSide(); draw(); } }, "✕");
+const closeButton = () => { const full = document.body.classList.contains("full"), says = full ? "Show the list again" : "Cover the list"; return [h("button", { class: "btn small", id: "wide", title: says, "aria-label": says, onclick: () => sideFull(!document.body.classList.contains("full")) }, full ? "⇥" : "⇤"), h("button", { class: "btn small", "aria-label": "Close details", onclick: () => { closeSide(); draw(); } }, "✕")]; };
 /* Something picked before it has been analysed: show the basics and say what to do. */
 async function drawPreview(symbol) {
   S.detail = null; S.style = ""; clearInterval(S.quoteTimer); const d = await attempt(() => ask("preview", symbol)); if (!d || S.sel !== symbol) return; const segment = S.view === "movers" ? d.row.segment : S.view;
@@ -755,7 +773,7 @@ function poll() {
   })().finally(() => polling = null);
 }
 async function start() {
-  S.boot = await ask("boot"); S.settings = S.boot.settings; drawNav(); drawSearch(); (function beat() { tick(); setTimeout(beat, 1000 - Date.now() % 1000); })(); put($("main"), h("div", { class: "empty" }, h("p", {}, "Connecting to market data…")));
+  S.boot = await ask("boot"); S.settings = S.boot.settings; gripReady(); drawNav(); drawSearch(); (function beat() { tick(); setTimeout(beat, 1000 - Date.now() % 1000); })(); put($("main"), h("div", { class: "empty" }, h("p", {}, "Connecting to market data…")));
   await poll(); draw(); setInterval(followCharts, 500); followPrices(); (function again() { setTimeout(async () => { await poll(); again(); }, S.state?.job.running ? 700 : 2500); })();
 }
 document.addEventListener("keydown", e => {
