@@ -162,3 +162,18 @@ def test_money_is_written_the_indian_way():
     from skymoney.money import rupees
     assert [rupees(x) for x in (0, 999, 2000, 99999.6, 999735.4, 12345678)] == ["₹0", "₹999", "₹2,000", "₹1,00,000", "₹9,99,735", "₹1,23,45,678"]
     assert rupees(1234567.891, 2) == "₹12,34,567.89" and rupees(-1500.5, 2) == "−₹1,500.50" and rupees(-0.001) == "₹0"
+
+
+def test_the_linux_file_carries_every_file_undamaged():
+    """Line endings are changed in text only. In a compressed file that would destroy it."""
+    import importlib.util
+    import io
+    import tarfile
+    spec = importlib.util.spec_from_file_location("build_linux", ROOT / "tools" / "build_linux.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    with tarfile.open(fileobj=io.BytesIO(build.payload()), mode="r:gz") as tar:
+        packed = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+    for f in (p for p in (ROOT / "skymoney").rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        mine, theirs = f.read_bytes(), packed[f.relative_to(ROOT).as_posix()]
+        assert theirs == (mine.replace(b"\r\n", b"\n") if f.suffix in build.TEXT else mine), f

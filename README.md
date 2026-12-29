@@ -9,13 +9,13 @@ Personal use only. It is a decision aid, not investment advice, and it can lose 
 | System | How |
 |---|---|
 | Windows 10 or 11 | [Download Skymoney.exe](https://github.com/Siti-digital/Skymoney-trading/raw/main/dist/Skymoney.exe) (about 70 MB) and run it. Nothing to install |
-| Linux (x86-64) | [Download Skymoney-linux.sh](https://github.com/Siti-digital/Skymoney-trading/raw/main/dist/Skymoney-linux.sh), then `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads about 300 MB once. If system libraries are missing, it prints the one `apt` command to run. Add `--add-to-menu` for a menu entry. **This file is from 23 December 2026 and is older than the Windows app**: it has no moods, live bot or automation yet. |
+| Linux (x86-64) | [Download Skymoney-linux.sh](https://github.com/Siti-digital/Skymoney-trading/raw/main/dist/Skymoney-linux.sh), then `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads about 300 MB once. If system libraries are missing, it prints the one `apt` command to run. Add `--add-to-menu` for a menu entry. |
 | From source | Python 3.12, `pip install -r requirements.txt`, then `python -m skymoney` |
 
 Windows may say "Windows protected your PC", because the file is not signed. If you trust this page, choose **More info**, then **Run anyway**. To check that your download is the file from here, run `Get-FileHash Skymoney.exe` in PowerShell and compare:
 
 ```
-85AADF5462BF81CBFE3D9109E13D1F4956871B71B23C6C6AF529DD2F908561B3
+EEE5F92233D28D71DECCDE6CB303198CDE0C8830E7AB84228A28CEF598A4642C
 ```
 
 ### If you are testing it for the first time
@@ -36,7 +36,7 @@ The switch is at the top right. Skymoney always starts in TEST.
 
 ## Closing the window
 
-Closing the window does not stop Skymoney. It keeps running as an icon beside the Windows clock, so waiting orders, stop losses, the live bot and the automation go on. Click the icon to open it again. To stop everything, right-click the icon and choose **Quit Skymoney**. The computer must be on, awake and online.
+Closing the window does not stop Skymoney. It keeps running as an icon beside the Windows clock, so waiting orders, stop losses, the live bot and the automation go on. Click the icon to open it again. To stop everything, right-click the icon and choose **Quit Skymoney**. The computer must be on, awake and online. On Linux there is no such icon yet: closing the window stops Skymoney.
 
 ## Automation
 

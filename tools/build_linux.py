@@ -10,6 +10,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TEXT = {".py", ".js", ".css", ".html", ".lock"}
 
 
 def payload() -> bytes:
@@ -20,7 +21,7 @@ def payload() -> bytes:
     with tarfile.open(fileobj=raw, mode="w") as tar:
         for path, name in names:
             data = path.read_bytes()
-            if path.suffix != ".png":
+            if path.suffix in TEXT:  # anything else must stay as it is, byte for byte
                 data = data.replace(b"\r\n", b"\n")
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), 0o600
