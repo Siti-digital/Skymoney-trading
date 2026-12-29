@@ -53,13 +53,13 @@ def desk(monkeypatch, told):
         assert own is None  # the votes are always those of a share nobody holds
         p = {"stop": 90.0, "target": 120.0, "label": "2 to 6 months", "max_days": 120, "ev_pct": 3.0}
         return {"symbol": "S1", "name": "S1 Ltd", "kind": "equity", "price": quotes["S1"].price if quotes else 100.0, "day": 0.0, "buy": d["buy"], "action": d["action"], "action_why": "because",
-                "usual": None, "exact": None, "plan": p, "turnover": 5e8, "trend": {}, "news": {"shift": 0}, "owned": False}
+                "usual": None, "exact": None, "plan": p, "turnover": 5e8, "trend": {}, "lock": {"why": ""}, "news": {"shift": 0}, "owned": False}
 
     def signals(s, kind):
         s.signals = ensemble.Signals({}, {}, {}, {}, path + d["buy"] / 100, path + 1 - d["buy"] / 100, path, path)
     monkeypatch.setattr(scanner, "_row", row)
     monkeypatch.setattr(scanner, "_signals", signals)
-    monkeypatch.setattr(ensemble, "votes", lambda sig, symbol: [{"score": 0.5}, {"score": -0.5}, {"score": None}])
+    monkeypatch.setattr(ensemble, "votes", lambda sig, symbol: [{"score": s, "family": "trend", "weight": 1.0} for s in (0.5, -0.5, None)])
     monkeypatch.setattr(clock, "now", lambda: d["at"])
 
     def quote(price, after=1, prev=100.0, **kw):

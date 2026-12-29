@@ -1,12 +1,12 @@
 """What a trade really costs at Zerodha: every tax and fee, both sides.
 
-Rates from zerodha.com/charges, read 23 December 2026. Income tax on profits is not
+Rates from zerodha.com/charges, read 29 December 2026. Income tax on profits is not
 in `charges`: `income_tax` works it out once a year, the way the tax return does.
 """
 
 from __future__ import annotations
 
-RATES_AS_OF = "2026-12-23"
+RATES_AS_OF = "2026-12-29"
 TXN, SEBI, GST = 0.0000307, 10 / 1e7, 0.18
 DP_CHARGE = 15.34
 # Tax on profits from listed shares: 20% when held up to a year, 12.5% beyond, each plus
@@ -50,3 +50,30 @@ def round_trip(kind: str, product: str, value: float, slippage_bps: float) -> fl
         return 0.0
     fees = charges(kind, "BUY", product, value) + charges(kind, "SELL", product, value)
     return fees / value + 2 * slippage_bps / 1e4
+
+
+HEAVY, SHARE_OF_GAIN = 1.0, 25.0  # % of the trade, and % of the gain at the target. Costs above either are worth a warning
+
+
+def weigh(kind: str, product: str, value: float, slippage_bps: float, gain_pct: float | None = None) -> dict:
+    """What buying and selling back a trade of exactly this size costs. The fee for selling
+    from the demat account is the same for any size, so it weighs most on small trades.
+    `heavy` says that costs are high for it, and `small` that a larger trade would cure it.
+    `better_from` is that larger amount."""
+    def share(x: float) -> float:
+        return 100 * round_trip(kind, product, x, slippage_bps)
+
+    def heavy(x: float) -> bool:
+        return share(x) > HEAVY or bool(gain_pct and gain_pct > 0 and share(x) > gain_pct * SHARE_OF_GAIN / 100)
+    pct = share(value)
+    out = {"value": round(value, 2), "rupees": round(value * pct / 100, 2), "pct": round(pct, 3), "of_gain": round(100 * pct / gain_pct, 1) if gain_pct and gain_pct > 0 else None,
+           "heavy": value > 0 and heavy(value), "small": False, "better_from": None}
+    most = 1e7
+    if out["heavy"] and product != "MIS" and not heavy(most):  # same-day trades have no such fixed fee
+        low, high = value, most
+        while high > 1.01 * low:
+            mid = (low * high) ** 0.5
+            low, high = (mid, high) if heavy(mid) else (low, mid)
+        step = 100 if high < 10_000 else 1_000
+        out.update(small=True, better_from=float(-(-high // step) * step))
+    return out

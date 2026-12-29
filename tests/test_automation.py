@@ -29,7 +29,7 @@ def moment(day, hour, minute=0):
 
 def pick(symbol="ABC", **kw):
     return {"symbol": symbol, "side": "BUY", "name": f"{symbol} Ltd", "sector": "IT", "segment": "large", "price": 100.0, "atr": 2.0, "entry_low": 99.0, "entry_high": 101.0, "stop": 90.0, "target": 130.0,
-            "period": "6M", "p_target": 0.4, "turnover": 1e9, "reasons": [], "risks": [], "ai": {"status": "done"}} | kw
+            "period": "6M", "p_target": 0.4, "ev_pct": 3.0, "turnover": 1e9, "reasons": [], "risks": [], "ai": {"status": "done"}} | kw
 
 
 @pytest.fixture
@@ -47,6 +47,7 @@ def world(monkeypatch):
     monkeypatch.setattr(feeds, "active", lambda: types.SimpleNamespace(realtime=w.realtime, name="upstox", short="Upstox"))
     monkeypatch.setattr(accounts, "sectors", dict)
     monkeypatch.setattr(universe, "latest_bhav", lambda: {"day": MONDAY, "rows": {}})
+    monkeypatch.setattr(universe, "listed_equities", lambda: {s: {"name": s, "isin": "", "listed": "03-JAN-2005"} for s in ("ABC", "XYZ", "A", "B", "C", "D", "E", "F", "G", "H")})
     monkeypatch.setattr(desktop, "WINDOWS", False)
     monkeypatch.setattr(market_days, "refresh", lambda: True)
     monkeypatch.setattr(runner, "_push", lambda title, text: w.pushed.append(title))
@@ -172,7 +173,7 @@ def test_research_waits_for_the_prices_of_the_day(world, monkeypatch):
 
 def row(**kw):
     p = {"style": "6M", "entry": 100.0, "stop": 90.0, "target": 130.0, "rr": 3.0, "ev_pct": 3.0, "p_target": 0.4, "p_stop": 0.3, "gain_pct": 30, "risk_pct": 10, "max_days": 126, "label": "6 months"}
-    return {"symbol": "ABC", "name": "ABC Ltd", "sector": "IT", "action": "BUY", "top": 1, "health": "Strong", "health_score": 80, "turnover": 1e9, "usual": "6M", "exact": p, "plan": p, "price": 100.0, "atr_pct": 2.0, "buy": 80, "sell": 20,
+    return {"symbol": "ABC", "name": "ABC Ltd", "sector": "IT", "action": "BUY", "top": 1, "health": "Strong", "health_score": 80, "turnover": 1e9, "usual": "6M", "exact": p, "plan": p, "price": 100.0, "atr_pct": 2.0, "buy": 80, "sell": 20, "kind": "equity", "bars": 500, "view": "6M", "same_day": True, "lock": {"why": ""}, "premium": None,
             "strength": 80, "warnings": [], "news": {"word": "Good"}, "hit": 60, "base": 50} | kw
 
 
@@ -180,7 +181,8 @@ def test_a_high_buy_vote_does_not_make_up_for_a_weak_business(world):
     assert research.screen(row()) == []
     for bad in ({"health": "Weak", "health_score": 80}, {"health": "Unknown", "health_score": None}, {"health": "Average", "health_score": 40}, {"health": "Strong", "health_score": None}):
         assert research.screen(row(buy=99, **bad))
-    assert research.screen(row(top=None)) and research.screen(row(turnover=1e6)) and research.screen(row(action="WATCH"))
+    assert research.screen(row(top=None)) == []  # checked first, picked after
+    assert research.screen(row(turnover=1e6)) and research.screen(row(action="WATCH"))
     assert research.screen(row(exact={**row()["exact"], "ev_pct": -1.0}))
 
 
@@ -211,21 +213,34 @@ def account(cash=100_000.0, held=(), waiting=(), total=None):
 
 
 def test_trades_stay_inside_every_limit(world):
-    names = [pick(f"S{n}", sector=f"T{n}") for n in range(6)]
+    names = [pick(s, sector=f"T{n}") for n, s in enumerate("CDEFGH")]
     out, left = proposals.fit("test", names, account())
     assert len(out) == 3 and "3 new trades" in left[0]["why"]
     assert all(x["value"] <= 15_000 and x["at_risk"] <= 1000 for x in out)  # 15% of the account, 1% at risk
-    assert proposals.fit("test", names[:1], account(held=["S0"]))[1][0]["why"] == "You already hold it"
-    assert "already being traded" in proposals.fit("test", names[:1], account(waiting=["S0"]))[1][0]["why"]
+    assert proposals.fit("test", names[:1], account(held=["C"]))[1][0]["why"] == "You already hold it"
+    assert "already being traded" in proposals.fit("test", names[:1], account(waiting=["C"]))[1][0]["why"]
     config.update({"auto_max_sector": 1})
     assert len(proposals.fit("test", [pick("A"), pick("B")], account())[0]) == 1
     config.update({"max_open_positions": 2})
     assert not proposals.fit("test", names, account(held=["H1", "H2"]))[0]
-    config.update({"max_open_positions": 10, "power_max_order": 500.0})
-    assert proposals.fit("power", names[:1], account())[0][0]["qty"] == 4  # 500 rupees at 101 each
+    config.update({"max_open_positions": 10, "power_max_order": 5000.0})
+    assert proposals.fit("power", names[:1], account())[0][0]["qty"] == 49  # 5,000 rupees at 101 each
+    config.update({"power_max_order": 500.0})
+    out, left = proposals.fit("power", names[:1], account())
+    assert not out and "Too small to be worth it" in left[0]["why"]  # the demat fee alone would take 4%
     assert not proposals.fit("test", names[:1], account(cash=50.0, total=100_000))[0]
     config.update({"auto_max_exposure": 10.0})
     assert not proposals.fit("test", names[:1], account(cash=50_000, total=100_000))[0]
+
+
+def test_costs_are_counted_for_the_size_that_is_really_traded(world):
+    whole = proposals.fit("test", [pick()], account(cash=1_000_000.0))[0][0]
+    assert whole["ev_real"] >= whole["ev_pct"] and whole["cost"]["pct"] < 0.5
+    small = proposals.fit("test", [pick()], account(cash=30_000.0))[0][0]  # 1% at risk is 27 shares
+    assert small["ev_real"] < small["ev_pct"] and small["cost"]["rupees"] > 0
+    out, left = proposals.fit("test", [pick(ev_pct=0.05)], account(cash=30_000.0))
+    assert not out and "costs take" in left[0]["why"]  # it only paid for a trade of 50,000
+    assert "Too small" in proposals.fit("test", [pick()], account(cash=7_000.0))[1][0]["why"]
 
 
 def test_only_shares_you_hold_are_ever_sold(world):
@@ -239,7 +254,7 @@ def test_an_account_with_less_than_2000_rupees_is_left_alone(world, monkeypatch)
     monkeypatch.setattr(accounts, "read", lambda mode, look: account(cash=1_999.0))
     assert runner._for(TUESDAY, "test", [pick()])[0] == 0
     assert store.run(TUESDAY, "plans:test")["status"] == "skipped" and not store.plans()
-    monkeypatch.setattr(accounts, "read", lambda mode, look: account(cash=2_500.0, total=50_000.0))
+    monkeypatch.setattr(accounts, "read", lambda mode, look: account(cash=3_500.0, total=50_000.0))
     assert runner._for(TUESDAY, "test", [pick()])[0] == 1
 
 

@@ -12,9 +12,9 @@ from datetime import date, timedelta
 import pandas as pd
 
 from . import backtest, brain, clock, config, daytest, db, scorecard
-from .analysis import ensemble, fundamentals, income, plan, ranges, trend, value
+from .analysis import ensemble, fundamentals, income, locks, plan, ranges, trend, value
 from .broker.costs import round_trip
-from .data import bars, feeds, funds, news, past, prices, universe
+from .data import bars, feeds, funds, news, past, prices, universe, watch
 
 log = logging.getLogger("skymoney")
 
@@ -35,6 +35,7 @@ class Scan:
         self.health: dict[str, dict] = {}
         self.news: dict[str, list] = {}
         self.trend: dict[str, dict] = {}  # how steadily each share falls, and whether it is erratic
+        self.locks: dict[str, dict] = {}  # shares that stood at a daily limit in the last few days
         self.moves: dict = {}  # what the day after a steady fall usually did in this group
         self.plans: dict[str, dict] = {}  # every holding period of the shares opened so far
         self.lesson: dict | None = None  # what a whole section taught the strategies, when this is only a few shares
@@ -194,6 +195,17 @@ def build(segment: str, count: int, sector: str, owned: dict[str, dict], symbol:
     return s
 
 
+def build_part(segment: str, crowd: list[dict], only: set[str], view: str) -> Scan:
+    """A part of a section for the automation. Just `only` are judged, among `crowd`, with
+    everything the usual group taught the strategies."""
+    s = Scan()
+    s.segment, s.view, s.items = segment, view, {i["symbol"]: i for i in crowd}
+    s.lesson = teacher(segment, view)
+    _scan_market(crowd, s, {}, 0, "", True, only)
+    s.at = time.time()
+    return s
+
+
 def scan_movers(symbols: list[str], owned: dict[str, dict], view: str = ranges.LONG) -> None:
     """Analyse only the shares in Top performers. Votes compare shares with each other, and
     big movers alone would be a strange crowd to compare with, so each is judged among the
@@ -254,23 +266,36 @@ def _load_group(symbols: list[str], parts: list | None, say=None, tick=None) -> 
     return p
 
 
-def lesson(segment: str, say=None, tick=None, view: str = ranges.LONG) -> dict | None:
+TEACHERS = {"penny": "small", "new": "small"}  # sections too young or too odd to learn from teach nothing themselves
+ETF_CLASS = 150  # ETFs by trading that teach the strategies about ETFs
+
+
+def teacher(segment: str, view: str = ranges.LONG) -> dict | None:
+    """The lesson the automation uses for any section, so that analysing more shares never
+    changes what the votes of a share are worth."""
+    if segment == "etf":
+        return lesson("etf", view=view, size=ETF_CLASS)
+    return lesson(TEACHERS.get(segment, segment), view=view)
+
+
+def lesson(segment: str, say=None, tick=None, view: str = ranges.LONG, size: int = 0) -> dict | None:
     """What five years of a whole section taught the strategies: their track records, and
     what followed each score. A few shares alone would teach them mostly noise, and today's
     list alone mostly the past of winners. Worked out once a week. Every range has lessons
     of its own. Those from short candles come from today's list, over weeks to three years."""
-    if segment not in WHOLE:
+    size = size or WHOLE.get(segment, 0)
+    if not size:
         return None
     found = db.cache_get(_lesson_key(segment, view), LESSON_AGE)
     if found is None:
         try:
-            items = universe.pick(segment, WHOLE[segment])[0]
+            items = universe.pick(segment, size)[0]
             r = ranges.RANGES[view]
             if r.minutes:
                 (say or job.say)(f"Learning from {r.candle} of the whole section, once a week")
                 p = bars.panel(items, r.minutes, r.per_day, tick or job.tick)
             else:
-                p = _load_group([i["symbol"] for i in items], _past_groups(segment, WHOLE[segment], ""), say, tick)
+                p = _load_group([i["symbol"] for i in items], _past_groups(segment, size, ""), say, tick)
                 (say or job.say)("Learning from the whole section, once a week")
             found = _keep_lesson(segment, p, ensemble.build(p, ahead=r.ahead), view)
         except Stopped:
@@ -293,7 +318,7 @@ def _keep_lesson(segment: str, p: prices.Panel, sig, view: str = ranges.LONG) ->
 def _scan_market(items, s: Scan, owned, count: int, sector: str, alone: bool, only: set[str] | None = None) -> None:
     """`alone`: these few are not a whole section. `only`: judge just these, the rest is their company."""
     r = ranges.RANGES[s.view]
-    s.lesson = lesson(s.segment, view=s.view) if alone else None
+    s.lesson = s.lesson or (lesson(s.segment, view=s.view) if alone else None)
     # Short candles teach the votes themselves, so the daily prices need only today's list.
     s.panel = _load_group([i["symbol"] for i in items], None if alone or r.minutes else _past_groups(s.segment, count, sector))
     items = [i for i in items if i["symbol"] in s.panel.close.columns and pd.notna(s.panel.close[i["symbol"]].iloc[-1]) and (not only or i["symbol"] in only)]
@@ -332,6 +357,8 @@ def _scan_market(items, s: Scan, owned, count: int, sector: str, alone: bool, on
         _mark_strongest(s.rows)
         try:
             scorecard.record(s.segment, s.rows, s.panel, cost_of("equity") if s.view == ranges.LONG else cost_of("equity", "MIS"), s.view)
+            if s.view == "1D":
+                scorecard.record("short", strongest_shorts(s.rows), s.panel, cost_of("equity", "MIS"), s.view)
         except Exception as exc:  # keeping score must never cost the user an analysis
             log.warning("Scorecard: %s", type(exc).__name__)
 
@@ -341,6 +368,12 @@ def _mark_strongest(rows: list[dict]) -> None:
     It fills its places in this order, so its results say nothing about the BUYs after them."""
     for n, r in enumerate([r for r in rows if r["action"] == "BUY"][:TOP], 1):
         r["top"] = n
+
+
+def strongest_shorts(rows: list[dict]) -> list[dict]:
+    """The same for short sales, in a copy, so that nobody takes them for Buys."""
+    found = sorted((r for r in rows if r["action"] == "SELL" and r.get("short") and r["price"] >= config.SPEC["penny_price"][0]), key=lambda r: (-r["sell"], r["strength"]))
+    return [{**r, "plan": r["short"], "top": n} for n, r in enumerate(found[:TOP], 1)]
 
 
 def _load_bars(s: Scan) -> None:
@@ -362,6 +395,7 @@ def _signals(s: Scan, kind: str) -> None:
     fall, wild, line, flips = (x.iloc[-1] for x in (trend.falling(c), trend.erratic(c), trend.straightness(c, 20), trend.crossings(c)))
     s.trend = {k: {"falling": bool(fall[k]), "erratic": bool(wild[k]), "line": None if pd.isna(line[k]) else round(float(line[k]), 2), "flips": 0 if pd.isna(flips[k]) else int(flips[k])}
                for k in c.columns}
+    s.locks = s.locks or locks.recent(s.panel, {k: watch.band(k) for k in c.columns})
     s.moves = trend.day_moves(s.panel.open, c)
 
 
@@ -435,6 +469,7 @@ def _row(s: Scan, item: dict, quotes, navs, own) -> dict:
     sell, strength = 100 - buy, 50.0 if math.isnan(bull) or math.isnan(bear) else 100 * ensemble.buy_share(bull, bear) + mood["shift"]
     if mood["word"] == "Bad":
         warnings.append("Recent headlines about it are mostly bad")
+    lean = buy  # the same for a share you own: what the live bot goes by, and the speedometer shows
     keys = [style]
     if not long:
         keys = [k for k in dict.fromkeys((style, view.key)) if k != "intraday" or item["series"] == "EQ"]
@@ -443,15 +478,26 @@ def _row(s: Scan, item: dict, quotes, navs, own) -> dict:
     plans = plan.make_all(f, symbol, price, lead, cost_of(item["kind"]), zones, config.get("futures"), keys, cost_of(item["kind"], "MIS"))
     made, period = plans.get(style), plan.best_period(plans, style, usual) if len(keys) > 1 or not long else None
     path = s.trend.get(symbol, {})
+    q, seen = quotes.get(symbol), watch.of(symbol, item["series"])
+    lock = locks.about(s.locks.get(symbol), locks.now(q, seen["band"]) if q and clock.day_of(q.ts) >= f.index[-1].date() else None)
+    if lock["why"]:
+        warnings.insert(0, lock["why"])
+    elif lock["quiet"]:
+        warnings.append(f"Hardly trades: on {lock['quiet']} of the last {locks.AFTER + 1} days it had one single price all day")
+    if seen["lists"]:
+        warnings.insert(0, watch.words(seen))
+    elif seen["problem"]:
+        warnings.append(seen["problem"])
     short = None
-    if s.view == "1D" and sell >= config.get("min_buy_pct") and not own and _shortable(item, turnover):
+    may = _shortable(item, turnover) and not lock["why"] and seen["same_day"]
+    if s.view == "1D" and sell >= config.get("min_buy_pct") and not own and may:
         short = plan.make_short(f, symbol, price, s.calib.lookup(_score(s, symbol))["lead"], cost_of(item["kind"], "MIS"), zones, config.get("futures"))
-    if long and path.get("falling") and sell > buy and not own and _shortable(item, turnover):
+    if long and path.get("falling") and sell > buy and not own and may:
         short = plan.make_short(f, symbol, price, s.moves["mean"], cost_of(item["kind"], "MIS"), zones, config.get("futures"))
     row = {"symbol": symbol, "name": item["name"], "sector": item["sector"], "kind": item["kind"], "price": round(price, 2), "day": round(day, 2),
            "mcap": item.get("mcap", 0), "turnover": turnover, "atr_pct": round(100 * unit / price, 2), "health": health["verdict"], "health_score": health["score"],
-           "buy": buy, "sell": sell, "hold": None, "strength": round(strength, 2), "top": None, "hit": round(100 * past["hit"], 1), "base": round(100 * past["base"], 1), "style": style, "style_why": why, "usual": usual,
-           "plan": made, "period": period, "exact": plans.get(period), "short": short, "trend": path, "news": mood, "moves": s.moves if short else None, "warnings": warnings, "premium": None if premium is None else round(premium, 2), "owned": bool(own), "bars": len(f),
+           "buy": buy, "sell": sell, "hold": None, "lean": lean, "strength": round(strength, 2), "top": None, "hit": round(100 * past["hit"], 1), "base": round(100 * past["base"], 1), "style": style, "style_why": why, "usual": usual,
+           "plan": made, "period": period, "exact": plans.get(period), "short": short, "trend": path, "lock": lock, "same_day": seen["same_day"], "news": mood, "moves": s.moves if short else None, "warnings": warnings, "premium": None if premium is None else round(premium, 2), "owned": bool(own), "bars": len(f),
            "view": s.view, "listed": item.get("listed", ""), "spark": [round(float(x), 2) for x in f["close"].iloc[-60:]]}
     if own:
         advice = plan.manage(f, price, own["avg"], own["qty"], own.get("stop"), own.get("target"), zones, own.get("weight", 0), config.get("max_position_pct"))
@@ -460,7 +506,7 @@ def _row(s: Scan, item: dict, quotes, navs, own) -> dict:
         if row["sell"] > max(row["buy"], row["hold"]):
             advice["sell_part"], advice["sell_qty"] = 1.0, int(own["qty"])
         row["advice"] = {**advice, "qty": own["qty"], "avg": own["avg"]}
-    row["action"], row["action_why"] = _action(row)
+    row["action"], row["action_why"] = _held_back(row, *_action(row))
     offer = row["exact"] or row["plan"]
     if s.view == "1D":
         offer = row["plan"] or row["exact"]  # out by 3:15 pm is what this range is about
@@ -502,6 +548,17 @@ def _action(r: dict) -> tuple[str, str]:
     if r["buy"] < need:
         return "WATCH", f"Buy votes are below your {need}% bar"
     return "BUY", r["style_why"]
+
+
+def _held_back(r: dict, word: str, why: str) -> tuple[str, str]:
+    """No Buy for a share that could hardly be sold again, whatever the votes say."""
+    if word not in ("BUY", "ADD"):
+        return word, why
+    if r["lock"]["why"]:
+        return "HOLD" if word == "ADD" else "WATCH", r["lock"]["why"]
+    if word == "BUY" and r["view"] == "1D" and not r["same_day"]:
+        return "WATCH", "Votes say buy, but this share may not be bought and sold on the same day"
+    return word, why
 
 
 def _short_action(r: dict, need: int) -> tuple[str, str]:
@@ -582,6 +639,14 @@ def _find(symbol: str, on_board: bool = False, view: str = "") -> tuple[dict | N
     if on_board and symbol in beside:
         return beside[symbol]
     return find_row(symbol), current
+
+
+def offer(r: dict) -> dict | None:
+    """The plan the engine itself stands behind: the section's usual hold, as in the tests, or
+    on 15-minute candles the one that is out by 3:15 pm."""
+    if r.get("view", ranges.LONG) != ranges.LONG:
+        return r["plan"] or r["exact"]
+    return r.get("usual") and r["exact"] or r["plan"]
 
 
 def _facts(row: dict, s: Scan | None = None) -> dict:
@@ -717,6 +782,7 @@ def detail(symbol: str, on_board: bool = False, view: str = "") -> dict:
     if s.signals:
         f = s.panel.frame(symbol)
         out["votes"] = ensemble.votes(s.signals, symbol)
+        out["gauge"] = {"buy": row["lean"], **ensemble.gauge(out["votes"])}
         out["zones"] = plan.levels(f, row["price"])
         out["health"] = s.health.get(symbol)
         out["value"] = fair_value(row, s)
@@ -817,6 +883,8 @@ def _stretches(first: int, last: int) -> list[tuple[int, int]]:
 def _backtest_years(segment: str, count: int, sector: str, options: dict, years: tuple[int, int]) -> None:
     """The backtest over whole calendar years. Each stretch learns from the year before it."""
     today, sized = clock.now().date(), segment in universe.SIZE
+    if sized and count > (known := past.longest(segment)):
+        raise RuntimeError(f"For chosen years, the lists of the past hold {known} companies of this section. Choose {known} or fewer")
     end = min(date(years[1], 12, 31), today)
     job.say("Choosing the companies")
     if sized:
@@ -829,7 +897,7 @@ def _backtest_years(segment: str, count: int, sector: str, options: dict, years:
     if len(base) < 2:
         raise RuntimeError("Could not load NIFTY 50 history. Check your internet connection.")
     index, fund = past.nifty(base[prices.INDEX]["close"]), past.nifty(base[NIFTY_FUND]["adj"])
-    rules = backtest.Rules(capital=config.get("test_capital"), slippage_bps=config.get("slippage_bps"), max_pct=config.get("max_position_pct"), kind=kind, **options)
+    rules = backtest.Rules(slippage_bps=config.get("slippage_bps"), max_pct=config.get("max_position_pct"), kind=kind, **{"capital": config.get("test_capital"), **options})
     done, covers, wanted = [], [], set()
     runs = _stretches(*years)
     for a, b in runs:
@@ -873,7 +941,7 @@ def _backtest_years(segment: str, count: int, sector: str, options: dict, years:
 
 
 def _publish(result: dict, segment: str, sector: str, count: int, rules, cover, stretches: int = 1) -> None:
-    result.update(segment=segment, sector=sector, count=count, at=time.time(), exits=rules.exits, futures=rules.futures, cover=cover, stretches=stretches)
+    result.update(segment=segment, sector=sector, count=count, capital=rules.capital, at=time.time(), exits=rules.exits, futures=rules.futures, cover=cover, stretches=stretches)
     if not math.isfinite(result["stats"].get("cagr", 0.0)):
         raise RuntimeError("The test produced no usable result")
     last_backtest.clear()
@@ -894,7 +962,7 @@ def run_day_backtest(segment: str, count: int, sector: str, options: dict) -> No
     p = bars.panel(items, r.minutes, r.per_day, job.tick)
     job.say("Running 20 strategies")
     sig = ensemble.build(p, ahead=r.ahead)
-    rules = backtest.Rules(capital=config.get("test_capital"), slippage_bps=config.get("slippage_bps"), max_pct=config.get("max_position_pct"), kind=items[0]["kind"], exits=r.style, **options)
+    rules = backtest.Rules(slippage_bps=config.get("slippage_bps"), max_pct=config.get("max_position_pct"), kind=items[0]["kind"], exits=r.style, **{"capital": config.get("test_capital"), **options})
     job.say("Replaying each day, the engine first and then each strategy")
     _publish(daytest.lab(p, daily, sig, rules, job.tick), segment, sector, len(items), rules, None)
 
@@ -904,7 +972,7 @@ def run_backtest(segment: str, count: int, sector: str, options: dict, years: tu
         return _backtest_years(segment, count, sector, options, years)
     job.say("Choosing the companies")
     parts, extra = None, {}
-    if segment in universe.SIZE:  # the companies in the group at the time, not today's
+    if segment in universe.SIZE and count <= past.longest(segment):  # the companies in the group at the time, not today's
         since = clock.now().date() - timedelta(days=5 * 366)
         tags = {i["symbol"]: i["sector"] for s in universe.SIZE for i in universe.members(s)} if sector else {}
         parts = past.current(past.groups(segment, count, tags, sector), since)
@@ -926,7 +994,7 @@ def run_backtest(segment: str, count: int, sector: str, options: dict, years: tu
         cover["late"] = (p.close.index[-1].date() - parts[-1][0]).days > 200
     job.say("Running 20 strategies")
     sig = ensemble.build(p)
-    rules = backtest.Rules(capital=config.get("test_capital"), slippage_bps=config.get("slippage_bps"), max_pct=config.get("max_position_pct"), kind=kind, **options)
+    rules = backtest.Rules(slippage_bps=config.get("slippage_bps"), max_pct=config.get("max_position_pct"), kind=kind, **{"capital": config.get("test_capital"), **options})
     fund = prices.load([NIFTY_FUND]).get(NIFTY_FUND)
     job.say("Replaying history, the engine first and then each strategy")
     result = backtest.lab(p, sig, rules, job.tick, fund["close"] if fund is not None and len(fund) > 1000 else None)

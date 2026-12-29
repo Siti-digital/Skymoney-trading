@@ -14,6 +14,10 @@ def now() -> datetime:
     return datetime.now(IST)
 
 
+def day_of(ts: float) -> date:
+    return datetime.fromtimestamp(ts, IST).date()
+
+
 def is_session_time(at: datetime | None = None) -> bool:
     """Weekday between 9:15 and 15:30. Exchange holidays are caught separately:
     nothing ever fills unless the feed shows a trade stamped after the order."""

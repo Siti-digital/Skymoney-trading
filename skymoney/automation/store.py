@@ -97,6 +97,8 @@ def seal(p: dict) -> str:
     parts = {"id": p["id"], "version": p["version"], "session": p["session"], "mode": p["mode"], "expires": round(p["expires"], 3), **{k: p["body"].get(k) for k in SEALED}}
     if p["body"].get("product"):  # a same-day trade. Trades sealed before there were any stay valid
         parts["product"] = p["body"]["product"]
+    if p["body"].get("short"):
+        parts["short"] = True
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -128,7 +130,7 @@ def propose(session: str, mode: str, body: dict, expires: float) -> tuple[str, s
         old = _open(db.one("SELECT * FROM auto_plans WHERE session=? AND mode=? AND symbol=? AND side=?", (session, mode, body["symbol"], body["side"])))
         if old and old["status"] not in (*OPEN, WITHDRAWN):
             return old["id"], "kept"
-        if old and old["status"] in OPEN and all(old["body"].get(k) == body.get(k) for k in (*SEALED, "product")):
+        if old and old["status"] in OPEN and all(old["body"].get(k) == body.get(k) for k in (*SEALED, "product", "short")):
             return old["id"], "same"
         p = {"id": old["id"] if old else secrets.token_hex(8), "version": old["version"] + 1 if old else 1, "session": session, "mode": mode, "expires": expires, "body": body}
         values = (p["id"], session, mode, body["symbol"], body["side"], p["version"], "waiting", now, expires, json.dumps(body), seal(p))

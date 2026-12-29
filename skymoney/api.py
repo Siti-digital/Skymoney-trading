@@ -17,7 +17,7 @@ from urllib.parse import quote as urlquote
 from . import __version__, bot, brain, clock, config, db, desktop, holding, momentum, movers, scanner, scorecard, vault
 from .analysis import plan, ranges
 from .analysis.strategies import LIBRARY
-from .automation import accounts, execution, market_days, proposals, runner, store
+from .automation import accounts, execution, market_days, proposals, research, runner, store
 from .broker import costs, guard, kite, login, paper
 from .data import chart, feeds, indices, news, prices, universe
 from .microstructure import recorder
@@ -29,7 +29,10 @@ SYMBOL = re.compile(r"^[A-Z0-9&_-]{1,30}$")
 MOST = 10_000
 SHORT_NOTE = "Same-day short sales like this lost about 0.1% per trade after costs from 2018 to 2026, when tested on thousands of falling shares. Use Sell as a warning to stay out, and try short sales with TEST money first."
 SHORT_RANGE_NOTE = "They describe the mood right now. On past prices they did not predict the next move: shares with a Buy rose about as often as shares with a Sell."  # diary, test 12
-MOST_BACKTEST = 500
+MOST_BACKTEST = 1000
+# Shown beside the speedometer and the switch for short sales. From tests 17 and 18 in docs/experiments.md
+GAUGE_NOTE = "Tested on daily candles over about four years, up to December 2026. In the 60 trading days after 80% or more, shares beat the others of their section by 0.1% in large caps, 1.0% in mid caps and 1.4% in small caps, before costs. After 65 to 80% it was -0.2%, +0.3% and +0.7%. The differences are small and changed from year to year, so Strong Buy is a word for many votes, not a promise."
+SHORT_TEST = "Tested on 45 trading days up to 29 December 2026: short sales with a stop loss and a target lost 0.22% to 0.26% a trade after costs in large, mid and small caps. Before costs they gained 0.02% to 0.05%, and costs are about 0.3%. An older test of 45,581 short sales from 2018 to 2026 lost money too. So they use TEST money only."
 FIRST_YEAR = 2008  # the company lists start here
 KNOWN = (ValueError, RuntimeError, NetError, brain.BrainError, kite.KiteError, guard.GuardError)
 KEY_SHAPES = {
@@ -307,6 +310,22 @@ class Api:
             if filled:
                 self._notify(f"Momentum: {filled} TEST order{'s' if filled > 1 else ''} done")
 
+        checked = 0.0
+
+        def shut():
+            nonlocal checked
+            if time.monotonic() - checked < (60 if clock.is_session_time() else 900) and checked:
+                return
+            checked = time.monotonic()
+            sets = [{p["symbol"]: (p["qty"], "TEST") for p in paper.positions()} | {x["symbol"]: (x["qty"], "TEST") for x in db.rows("SELECT symbol, qty FROM mom_lots")}]
+            if kite.connected():
+                acct = self._live_account()
+                sets.append({h["symbol"]: (h["qty"], "Real") for h in [*acct["holdings"], *acct["positions"]] if h["qty"]})
+            items = {s: i for held in sets for s in held if (i := self._lookup(s)) and i["kind"] in ("equity", "etf")}
+            quotes = feeds.quotes(list(items.values()), 60 if feeds.active().realtime else 240) if items else {}
+            for held in sets:
+                holding.locked(held, quotes, lambda title, text: runner.tell(title, text, "bad"))
+
         last = 0.0
         while not self._stop.wait(1):
             # Pretend stops follow streamed prices every second. The rest costs requests, so every third.
@@ -315,7 +334,7 @@ class Api:
                 last = time.monotonic()
             elif not feeds.streaming():
                 continue
-            for work in (real, pretend, monthly) if whole else (pretend,):  # real money first, and a fault in one never stops the others
+            for work in (real, pretend, monthly, shut) if whole else (pretend,):  # real money first, and a fault in one never stops the others
                 try:
                     work()
                 except Exception as exc:
@@ -374,7 +393,7 @@ class Api:
                 "strategies": [{"key": s.key, "label": s.label, "family": s.family, "idea": s.idea} for s in LIBRARY],
                 "styles": {k: s.label for k, s in plan.STYLES.items()}, "periods": {k: {"label": s.label, "days": s.days} for k, s in plan.PERIODS.items()},
                 "family": {k: list(v) for k, v in plan.FAMILY.items()}, "ranges": {k: {"label": r.label, "next": r.next, "candle": r.candle} for k, r in ranges.RANGES.items()}, "range_of": ranges.OF, "moods": ranges.MOODS, "spans": {k: v[1] > 0 for k, v in chart.SPANS.items()},
-                "short_note": SHORT_NOTE, "short_range_note": SHORT_RANGE_NOTE, "ai": {k: {"label": c["label"], "maker": c["maker"]} for k, c in brain.CLOUD.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "backtest_years": [FIRST_YEAR, clock.now().year]}
+                "short_note": SHORT_NOTE, "gauge_note": GAUGE_NOTE, "short_test": SHORT_TEST, "short_range_note": SHORT_RANGE_NOTE, "ai": {k: {"label": c["label"], "maker": c["maker"]} for k, c in brain.CLOUD.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "backtest_years": [FIRST_YEAR, clock.now().year]}
 
     @call
     def state(self, since=0):
@@ -600,7 +619,12 @@ class Api:
     def detail(self, symbol, on_board=False, view=""):
         """`on_board`: the answer from Top performers, not the one from a section. `view`: the
         same share analysed on another range."""
-        return scanner.detail(_symbol(symbol), on_board is True, _view(view))
+        out = scanner.detail(_symbol(symbol), on_board is True, _view(view))
+        try:
+            out["mine"] = self._mine(out["row"])
+        except KNOWN as exc:  # an account that cannot be read must not hide the analysis
+            log.info("Trade size: %s", type(exc).__name__)
+        return out
 
     @call
     def ask_ai(self, symbol, on_board=False, view=""):
@@ -645,15 +669,52 @@ class Api:
         return {**out, "price": q.price if q else None, "source": feed.short, "day": recorder.five(symbol) if out["ok"] else []}
 
     @call
-    def size(self, symbol, price, stop, short=False):
+    def size(self, symbol, price, stop, short=False, target=None, product="CNC"):
+        """How many shares fit this account, and what a trade of that size costs."""
         item, price, stop = self._item(symbol), _price(price), _price(stop)
         if price is None:
             raise ValueError("Enter a price")
         total, cash = self._capital()
         if stop is None:
-            return {"qty": int(min(total * config.get("max_position_pct") / 100, cash) / price), "limit": "maximum position"}
-        return plan.size(price, stop, total, cash, config.get("risk_per_trade_pct"), config.get("max_position_pct"), item.get("turnover", 0),
-                         "SELL" if short is True else "BUY")
+            out = {"qty": int(min(total * config.get("max_position_pct") / 100, cash) / price), "limit": "maximum position"}
+        else:
+            out = plan.size(price, stop, total, cash, config.get("risk_per_trade_pct"), config.get("max_position_pct"), item.get("turnover", 0),
+                            "SELL" if short is True else "BUY")
+        return {**out, "cost": self._weigh(item, out["qty"] * price, price, _price(target), product)}
+
+    def _weigh(self, item: dict, value: float, price: float, target: float | None, product) -> dict | None:
+        """Costs of a trade of this exact size, beside the typical trade the plans were made for."""
+        if value <= 0 or item["kind"] in ("mf", "bond"):
+            return None
+        product = "MIS" if product == "MIS" else "CNC"
+        gain = 100 * abs(target / price - 1) if target else None
+        return {**costs.weigh(item["kind"], product, value, config.get("slippage_bps"), gain), "typical": scanner.TYPICAL_TRADE, "typical_pct": round(100 * scanner.cost_of(item["kind"], product), 3)}
+
+    @call
+    def trade_cost(self, symbol, qty, price, target=None, product="CNC"):
+        """The same for a number of shares you typed yourself."""
+        item, price, target = self._item(symbol), _price(price), _price(target)
+        if price is None or isinstance(qty, bool) or not isinstance(qty, (int, float)) or not 0 < qty <= 1e8:
+            return None
+        return self._weigh(item, qty * price, price, target, product)
+
+    def _mine(self, row: dict) -> dict | None:
+        """What the engine's plan means for the account in use. A plan that pays for a trade of
+        50,000 rupees may lose in a small account, and then a Buy is only something to watch."""
+        p = scanner.offer(row)
+        if row["owned"] or not p or row["kind"] not in ("equity", "etf") or row["action"] != "BUY":
+            return None
+        item, price = self._item(row["symbol"]), row["price"]
+        total, cash = self._capital()
+        fits = plan.size(price, p["stop"], total, cash, config.get("risk_per_trade_pct"), config.get("max_position_pct"), row["turnover"])
+        cost = self._weigh(item, fits["qty"] * price, price, p["target"], "MIS" if p["style"] == "intraday" else "CNC")
+        out = {"qty": fits["qty"], "limit": fits["limit"], "cost": cost}
+        if cost:
+            out["ev_pct"] = round(p["ev_pct"] + cost["typical_pct"] - cost["pct"], 2)
+            if p["ev_pct"] > 0 and (cost["small"] or out["ev_pct"] <= 0):
+                out["action"] = "WATCH"
+                out["why"] = f"A Buy for a larger trade, but too small for this account to be worth it: {fits['qty']:,} share{'s' if fits['qty'] != 1 else ''} for {rupees(cost['value'])} would cost {cost['pct']:.1f}% to buy and sell"
+        return out
 
     # ---------- backtest ----------
 
@@ -664,7 +725,7 @@ class Api:
             raise ValueError(f"A backtest can use up to {MOST_BACKTEST} stocks")
         if segment in ("bond", "mf", "new"):
             raise ValueError("Backtests need years of daily trading: use a stock or ETF section")
-        shape = {"enter": (0.5, 0.95, float), "max_positions": (1, 50, int), "stop_atr": (0.5, 8, float), "target_r": (0.5, 8, float), "max_days": (2, 250, int),
+        shape = {"enter": (0.5, 0.95, float), "max_positions": (1, 50, int), "stop_atr": (0.5, 8, float), "target_r": (0.5, 8, float), "max_days": (2, 250, int), "capital": (5_000, 1e8, float),
                  "risk_pct": (0.1, 5, float), "futures": (500, 10_000, int)}
         options = dict(options or {})
         years, this_year = options.pop("years", None), clock.now().year
@@ -675,7 +736,7 @@ class Api:
             if not FIRST_YEAR <= years[0] <= years[1] <= this_year:
                 raise ValueError(f"Choose years from {FIRST_YEAR} to {this_year}, with the start before the end")
         if intraday := scanner.mood() != ranges.LONG:
-            options = {k: v for k, v in options.items() if k in ("enter", "max_positions", "risk_pct", "futures")}
+            options = {k: v for k, v in options.items() if k in ("enter", "max_positions", "risk_pct", "futures", "capital")}
         usual = scanner.usual_hold(segment)
         # The diary tested six months as the positional plan, so a backtest starts on that one.
         clean = {"exits": options.pop("exits", None) or (usual if usual and usual != "6M" else "positional")}
@@ -841,6 +902,11 @@ class Api:
                 "past": [r for r in store.runs(60) if r["session"] not in shown and r["stage"] in ("research", "report")][:20],
                 "real": {"allowed": execution.allowed(), "why": execution.real_problem(), "power": guard.power_on(), "can": self._allow_power},
                 "startup": {"can": desktop.can_start_with_windows(), "on": desktop.starts_with_windows()}}
+
+    @call
+    def automation_sections(self):
+        """Each section with how many there are now, for the boxes in Settings."""
+        return research.sections()
 
     @call
     def automation_day(self, session):

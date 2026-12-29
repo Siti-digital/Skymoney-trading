@@ -255,6 +255,22 @@ def members(segment: str) -> list[dict]:
     return out[first:last]
 
 
+def risky(symbol: str, price: float) -> str:
+    """Whether a share is a penny stock or a new arrival, in whatever section it was found, or "".
+    Making those two sections smaller in Settings does not get round it, and a share whose age
+    is not known counts as new."""
+    if price < max(config.get("penny_price"), config.SPEC["penny_price"][0]):
+        return "Penny stock"
+    try:
+        day = _listing_day((listed_equities().get(symbol) or {}).get("listed", ""))
+    except Exception:
+        day = None
+    if not day:
+        return "Share whose listing date is not known"
+    young = max(config.get("new_listing_days"), config.SPEC["new_listing_days"][0])
+    return "New arrival" if day >= clock.now().date() - timedelta(days=young) else ""
+
+
 def classify(max_days: float = 30) -> bool:
     """Look up every company's sector in bulk. True if anything new was saved."""
     if db.cache_get("sectors_yahoo", max_days * 86400) is not None:

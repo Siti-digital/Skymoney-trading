@@ -18,9 +18,10 @@ from datetime import date, datetime
 import pandas as pd
 
 from . import clock, config, db
+from .analysis import locks
 from .backtest import strongest
 from .broker.costs import charges
-from .data import feeds, prices, universe
+from .data import feeds, prices, universe, watch
 
 GROUPS = {"small": 250, "mid": 150}  # the sizes that were tested; large caps failed the test
 MOST, EVERY = 20, 21
@@ -183,7 +184,7 @@ def step(lookup) -> int:
             _done(o, "CANCELLED", "The price moved too far, or the share was split", q.ts)
             count += 1
             continue
-        if (up and q.upper and q.price >= q.upper) or (not up and q.lower and q.price <= q.lower):
+        if locks.now(q, watch.band(o["symbol"])) == ("up" if up else "down"):
             if time.time() - o["placed"] > PATIENCE:
                 _done(o, "CANCELLED", "Locked at its daily limit for five days", q.ts)
                 count += 1

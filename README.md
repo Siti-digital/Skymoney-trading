@@ -9,13 +9,13 @@ Personal use only. It is a decision aid, not investment advice, and it can lose 
 | System | How |
 |---|---|
 | Windows 10 or 11 | [Download Skymoney.exe](https://github.com/Siti-digital/Skymoney-trading/raw/main/dist/Skymoney.exe) (about 70 MB) and run it. Nothing to install |
-| Linux (x86-64) | [Download Skymoney-linux.sh](https://github.com/Siti-digital/Skymoney-trading/raw/main/dist/Skymoney-linux.sh), then `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads about 300 MB once. If system libraries are missing, it prints the one `apt` command to run. Add `--add-to-menu` for a menu entry. **This file is from 23 December 2026 and is older than the Windows app**: it has no moods, live bot or automation yet. |
+| Linux (x86-64) | [Download Skymoney-linux.sh](https://github.com/Siti-digital/Skymoney-trading/raw/main/dist/Skymoney-linux.sh), then `chmod +x Skymoney-linux.sh && ./Skymoney-linux.sh` as your normal user. The first run downloads about 300 MB once. If system libraries are missing, it prints the one `apt` command to run. Add `--add-to-menu` for a menu entry. |
 | From source | Python 3.12, `pip install -r requirements.txt`, then `python -m skymoney` |
 
 Windows may say "Windows protected your PC", because the file is not signed. If you trust this page, choose **More info**, then **Run anyway**. To check that your download is the file from here, run `Get-FileHash Skymoney.exe` in PowerShell and compare:
 
 ```
-85AADF5462BF81CBFE3D9109E13D1F4956871B71B23C6C6AF529DD2F908561B3
+EEE5F92233D28D71DECCDE6CB303198CDE0C8830E7AB84228A28CEF598A4642C
 ```
 
 ### If you are testing it for the first time
@@ -36,14 +36,14 @@ The switch is at the top right. Skymoney always starts in TEST.
 
 ## Closing the window
 
-Closing the window does not stop Skymoney. It keeps running as an icon beside the Windows clock, so waiting orders, stop losses, the live bot and the automation go on. Click the icon to open it again. To stop everything, right-click the icon and choose **Quit Skymoney**. The computer must be on, awake and online.
+Closing the window does not stop Skymoney. It keeps running as an icon beside the Windows clock, so waiting orders, stop losses, the live bot and the automation go on. Click the icon to open it again. To stop everything, right-click the icon and choose **Quit Skymoney**. The computer must be on, awake and online. On Linux there is no such icon yet: closing the window stops Skymoney.
 
 ## Automation
 
 The switch is beside TEST and POWER, and it starts off. When you turn it on, choose TEST, POWER or both. An account with less than ₹2,000 in cash is left out until it has more.
 
-1. **9:00 pm.** It analyses the 500 biggest companies (100 large, 150 mid and 250 small caps), exactly as the Analyse button does. If the computer was off, it catches up later, at the latest before trading starts.
-2. **Suggestions.** At most three new trades a day in each account, plus sales of holdings that the engine would sell. The bell and a Windows notification tell you. The Automation page shows the reasons, risks, stop loss, target, quantity and the loss at the stop.
+1. **9:00 pm.** It analyses the 500 biggest companies (100 large, 150 mid and 250 small caps), as the Analyse button does. In Settings you choose the sections and how many of each, up to all of them. If the computer was off, it catches up later, at the latest before trading starts.
+2. **Suggestions.** Every share with a Buy goes through the checks first: company accounts, enough trading, length of history. Then the 10 strongest of each section are kept, and at most three new trades a day in each account are suggested, plus sales of holdings that the engine would sell. Both numbers are in Settings. The bell and a Windows notification tell you. The Automation page shows the reasons, risks, stop loss, target, quantity and the loss at the stop.
 3. **You decide.** Approve or reject each one, in the bell or on the page. What you do not approve is never traded.
 4. **9:30 am to 3:00 pm.** Each approved trade is checked again: price inside the approved range, cash, limits, and the order book. If something is wrong it waits, and if that does not change it is dropped for the day with the reason.
 5. **3:35 pm.** A report of what was done and not done. Positions stay open, with their stop loss and target.
@@ -51,6 +51,18 @@ The switch is beside TEST and POWER, and it starts off. When you turn it on, cho
 **Real money needs three things on the day itself:** POWER on, that day's Zerodha sign-in, and **Allow real orders** on the Automation page. That switch is off each time Skymoney starts. If one is missing, nothing is bought and the bell says so. Real orders are limit orders and go through the same checks as your own.
 
 An approval counts for one version of a trade on one day. If anything in it changes, it has to be approved again. If Zerodha's answer to an order is lost, Skymoney looks the order up and does not send it twice. The AI writes comments only: it cannot change a number, approve a trade or place an order.
+
+**What each section may use:**
+
+| Section | TEST money | Real money |
+|---|---|---|
+| Large, mid and small caps | Yes | Yes, with your approval |
+| ETFs | Yes | Only after you allow it in Settings |
+| Penny stocks and new arrivals | Yes | Never |
+| Bonds and mutual funds (Longterm mood) | Yes, filled at the next official price | Never. Buy these yourself in Kite or Coin |
+| Short sales (Intraday mood, off at the start) | Yes, same day only | Never |
+
+A cheap or newly listed share counts as one, whichever section it was found in. This is asked again just before an order is sent. [Tests](docs/experiments.md) found no sign that analysing more companies gives better results.
 
 Whether these trades earn money is not known. They follow the same rules as the backtests below, with their weaknesses.
 
@@ -110,6 +122,12 @@ Mutual funds and bonds are ranked for research. Mutual fund orders are placed in
 
 A "90% buy" vote means the strategies agree. It does **not** mean a 90% chance of profit.
 
+**The speedometer** on a share's page and on the Live bot page shows these votes as a needle, from Strong Sell to Strong Buy, with three small ones for trend, dip-buying and money flow. It is for the eye only: no verdict, plan or order reads it. In [a check over four years](docs/experiments.md) the zones told little about what came next.
+
+**Locked shares.** At the lower daily limit hardly anybody buys, so a stop loss does not help. Skymoney gives no Buy for 5 trading days after such a day, nor while a share is locked at its upper limit. TEST orders and the backtests do not fill when nobody is on the other side. If a share you hold gets locked, the bell tells you. The share's page also shows when NSE has it under special watch (ASM, GSM or ESM), and in Intraday mood there is no Buy for a share that may not be bought and sold on the same day.
+
+**Costs of your own trade size.** Selling delivery shares has a fixed fee, so small trades cost more: about 2.6% of a ₹700 trade, 0.7% of ₹5,000 and 0.45% of ₹50,000, with slippage. The order form and each suggested trade show the costs in rupees and percent, and the expected result at that size.
+
 The "hits target first" chances were checked on 88,499 plans from 2018 to 2026. For every holding time from 4 days to a year they were right within 1.5 points on average. [Test 8 in the diary](docs/experiments.md) has the details.
 
 ## Screens worth knowing
@@ -120,7 +138,7 @@ The "hits target first" chances were checked on 88,499 plans from 2018 to 2026. 
 - **Order book**, on the page of a share or ETF, shows the gap between buyers and sellers, how that compares with its usual size, the five best prices on each side and what your quantity would cost now. It needs live prices. It is **information only**; the automation uses it to wait for a better moment. [How it works](docs/market-microstructure.md).
 - **Fair value**, on the page of an analysed company, compares the price with a rough worth: the cash owners could take out in future, and what the market pays for similar companies. It says Undervalued, Fairly valued, Overvalued or Cannot say, and how fast profit must grow to deserve the price. It is **information only**: no verdict, vote, plan or order uses it, and in [a rough check over 2026](docs/experiments.md) it did not predict returns. The AI may explain it, and an explanation with a figure that was not given to it is dropped.
 - **Portfolio** shows the holding period behind each position, the one the engine advised, and the days gone and left. **Reanalyze** checks today whether waiting still pays, and can set a new period with its own stop and target. It says Sell when buy votes are below 35%, as the backtest does. A holding planned for 3 months or less is judged on the candles of its own holding time.
-- **Scorecard** writes down what the engine promised for the strongest Buys of every large, mid and small cap analysis, and follows each one on real prices to its end, bought or not. A promise is judged only when its whole planned time is over, because stop losses are hit sooner than targets. After 30 of those it compares the promised average with the real one, leaves out what the market itself did, and counts promises made around the same days as partly one event. Each mood has its own scorecard. It says **Pause** when the gap is too wide for bad luck, or when an account falls 30% below its best, which happened on about 1 day in 100 in the tests. It gives advice only: it never blocks or places an order.
+- **Scorecard** writes down what the engine promised for the strongest Buys of every large, mid and small cap analysis, and follows each one on real prices to its end, bought or not. A promise is judged only when its whole planned time is over, because stop losses are hit sooner than targets. After 30 of those it compares the promised average with the real one, leaves out what the market itself did, and counts promises made around the same days as partly one event. Each mood has its own scorecard. It says **Pause** when the gap is too wide for bad luck, or when an account falls 30% below its best, which happened on about 1 day in 100 in the tests. It gives advice only: it never blocks or places an order. ETFs, penny stocks, new arrivals, more small caps and short sales from the automation are followed apart and do not change the verdict.
 
 ## The two moods
 
@@ -136,7 +154,7 @@ The "hits target first" chances were checked on 88,499 plans from 2018 to 2026. 
 - **Switching** takes back suggested trades of the other mood that were not sent yet, also approved ones. Shares you hold and orders on their way are left alone. Holdings are always reviewed on daily candles, so a share bought for months is not sold because of one bad afternoon.
 - **Real money in Intraday mood** gets a suggestion only when the trade is expected to pay after costs. In the backtest of 28 December 2026 not one trade was. With TEST money the trades are suggested anyway, and each says what it is expected to lose.
 - **Real same-day trades** get a stop loss at Zerodha at once. Skymoney has to stay open to sell at the target or at 3:10 pm. If it cannot sell, it tells you to do it in Kite.
-- The Automation only buys first and sells later. It never sells short by itself.
+- **Short sales** can be switched on in Settings, for Intraday mood and TEST money only. They lost money after costs in every test. A share locked at its upper limit cannot be bought back, and the loss can then be larger than what you put in.
 - **Momentum** is a rule about the past year and does not follow the mood.
 
 ## What the backtests showed
@@ -173,6 +191,7 @@ The Live bot page watches up to 40 shares and ETFs that you choose. While the ma
 
 - **It only shows signals.** It never buys or sells anything, neither with real money nor in TEST. Acting on a signal is up to you.
 - **A signal changes only when a 15-minute candle closes.** Between two closes, the page shows which way the votes are leaning. Click a share to see how each strategy votes.
+- **In Intraday mood it also says Short sale and Buy back.** These are followed like a Buy, turned around, and counted apart.
 - **Every Buy is followed to its end.** It comes with a stop and a target, and the share then stays on Buy or Hold. It turns to Sell at once when the price reaches either of them, or at a candle close when buy votes are below 35% or the planned time is over. The page then says how that Buy ended. There is no new Buy in that share on the same day.
 - **Shares in your own portfolio** say Hold or Sell.
 - **Every change is written down** with its time, price and reason.

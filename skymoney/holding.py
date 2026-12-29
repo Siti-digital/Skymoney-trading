@@ -9,7 +9,8 @@ from datetime import date, datetime, timedelta
 import numpy as np
 
 from . import clock, db
-from .analysis import plan
+from .analysis import locks, plan
+from .data import watch
 from .data.prices import INDEX
 
 
@@ -20,6 +21,31 @@ def clean(x) -> dict | None:
     chance = x.get("p_target")
     good = isinstance(chance, (int, float)) and not isinstance(chance, bool) and math.isfinite(chance) and 0 <= chance <= 1
     return {"period": x["period"], "advised": x["advised"] if x.get("advised") in plan.EVERY else None, "p_target": round(float(chance), 3) if good else None}
+
+
+TOLD = "lock_told"
+
+
+def locked(held: dict[str, tuple[float, str]], quotes: dict, ring) -> int:
+    """Ring once a day for every share you hold that stands at a daily limit it could not be
+    closed at. `held` is {symbol: (quantity, "TEST" or "Real")}. It only warns: nothing is
+    ever sold or cancelled because of it."""
+    told, count = db.cache_get(TOLD, 5 * 86400) or {}, 0
+    for symbol, (qty, money) in held.items():
+        q = quotes.get(symbol)
+        way = locks.now(q, watch.band(symbol)) if q else ""
+        if way != ("up" if qty < 0 else "down"):
+            continue
+        day = clock.day_of(q.ts).isoformat()
+        if (clock.now().date() - clock.day_of(q.ts)).days > 4 or told.get(f"{money}:{symbol}") == day:
+            continue
+        told[f"{money}:{symbol}"], count = day, count + 1
+        ring(f"{money}: {symbol} is locked at its {'upper' if qty < 0 else 'lower'} daily limit",
+             "You sold it short, and hardly anybody sells it now, so it may not be bought back today. That can end in an auction at a bad price. Look at it in Kite" if qty < 0 else
+             "Many sell it and hardly anybody buys, so a sale may not go through and your stop loss may not help. More falls may follow on the next days. Skymoney does nothing by itself because of this")
+    if count:
+        db.cache_put(TOLD, told)
+    return count
 
 
 def sessions_since(ts: float) -> int:
