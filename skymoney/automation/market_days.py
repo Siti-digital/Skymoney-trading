@@ -77,6 +77,12 @@ def next_session(at: datetime | None = None) -> date:
     return day
 
 
+def newest(at: datetime) -> date:
+    """The trading day that is on, or the last one: before 9:15 it is still the day before."""
+    today = at.date()
+    return today if is_session(today) and at.time() >= clock.OPEN else session_before(today)
+
+
 def session_before(day: date) -> date:
     day -= timedelta(days=1)
     while not is_session(day):

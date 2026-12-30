@@ -326,6 +326,13 @@ def _exit_note(o: dict) -> str:
     return f"Once filled, Skymoney places a GTT that sells at the stop loss or the target, whichever comes first. In a fast fall it accepts down to {room} below the stop. Keep the app open until then."
 
 
+def ticket(name: str) -> dict | None:
+    """What an order preview is about, without using it up."""
+    with _lock:
+        found = _tickets.get(name)
+    return dict(found["order"]) if found else None
+
+
 def confirm(ticket: str) -> dict:
     with _lock:
         found = _tickets.pop(ticket, None)  # single use, even if what follows fails

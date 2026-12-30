@@ -20,6 +20,7 @@ log = logging.getLogger("skymoney")
 SEALED = ("symbol", "side", "qty", "entry_low", "entry_high", "stop", "target", "period")
 OPEN = ("waiting", "approved")  # not sent yet
 WITHDRAWN = "withdrawn"  # taken back because the mood of the engine changed. It may be suggested again
+BY_HAND = "hand"  # you placed the order for it yourself, so the automation leaves it alone
 BUSY = ("sending", "sent", "unsure")  # on its way, or somewhere at the broker
 changed = 0.0  # moves whenever something here does, so that the screen knows when to look
 
@@ -184,10 +185,43 @@ def claim(plan_id: str, tag: str = "") -> dict | None:
     return get(plan_id)
 
 
+def for_share(symbol: str, mode: str) -> list[dict]:
+    """The open trades of one share, for its own page: this account first, approved ones first."""
+    now = time.time()
+    return sorted((p for p in plans(None, *OPEN) if p["symbol"] == symbol and now < p["expires"]), key=lambda p: (p["mode"] != mode, p["status"] != "approved"))
+
+
+def take_over(mode: str, symbol: str, side: str, short: bool = False) -> list[str]:
+    """You are placing this order yourself, so the automation must not send it as well. Called
+    before your order goes out. Returns the trades taken over."""
+    out = []
+    for p in plans(None, "approved", "sending"):
+        if (p["mode"], p["symbol"], p["side"], bool(p["body"].get("short"))) != (mode, symbol, side, short):
+            continue
+        with db.tx() as c:
+            if p["status"] == "sending" or c.execute("UPDATE auto_plans SET status=?, note='You placed this order yourself', done=? WHERE id=? AND status='approved'", (BY_HAND, time.time(), p["id"])).rowcount != 1:
+                raise PlanError("The automation is sending this trade at this moment. Look at the Automation page before you order it again")
+            note("placed by hand", p["id"])
+        out.append(p["id"])
+    if out:
+        _touch()
+    return out
+
+
+def give_back(ids: list[str]) -> None:
+    """Your own order was refused, so the approval counts again."""
+    for i in ids:
+        with db.tx() as c:
+            c.execute("UPDATE auto_plans SET status='approved', note='', done=NULL WHERE id=? AND status=?", (i, BY_HAND))
+            note("given back", i)
+    if ids:
+        _touch()
+
+
 def mark(plan_id: str, status: str, text: str = "", **columns) -> None:
     """Move a trade on. `columns` may set order_id, tag, filled and fill."""
     allowed = {k: v for k, v in columns.items() if k in ("order_id", "tag", "filled", "fill")}
-    finished = status in ("done", "closed", "skipped", "failed", "expired", WITHDRAWN)
+    finished = status in ("done", "closed", BY_HAND, "skipped", "failed", "expired", WITHDRAWN)
     with db.tx() as c:
         extra = "".join(f", {k}=?" for k in allowed)
         c.execute(f"UPDATE auto_plans SET status=?, note=?, done=?{extra} WHERE id=?", (status, text[:500], time.time() if finished else None, *allowed.values(), plan_id))  # noqa: S608  # nosec B608 - names from the fixed list above

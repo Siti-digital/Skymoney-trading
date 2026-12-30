@@ -134,15 +134,26 @@ def holdings() -> list[dict]:
             out.append({"symbol": plain_symbol(h["tradingsymbol"]), "tradingsymbol": h["tradingsymbol"], "exchange": h.get("exchange", "NSE"), "qty": qty,
                         "sellable": int(h.get("quantity") or 0) - int(h.get("used_quantity") or 0), "left": qty - int(h.get("used_quantity") or 0), "avg": float(h.get("average_price") or 0),
                         "price": float(h.get("last_price") or 0), "pnl": float(h.get("pnl") or 0), "isin": h.get("isin", ""), "product": "CNC",
-                        "day_pct": h.get("day_change_percentage")})
+                        "day_pct": h.get("day_change_percentage"), "day_pnl": (float(h.get("last_price") or 0) - float(h["close_price"])) * qty if h.get("close_price") else None})
     return out
 
 
 def positions() -> list[dict]:
     d = _call("GET", "/portfolio/positions") or {}
     return [{"symbol": plain_symbol(p["tradingsymbol"]), "tradingsymbol": p["tradingsymbol"], "exchange": p["exchange"], "qty": int(p["quantity"]),
-             "avg": float(p.get("average_price") or 0), "price": float(p.get("last_price") or 0), "pnl": float(p.get("pnl") or 0), "product": p["product"]}
+             "avg": float(p.get("average_price") or 0), "price": float(p.get("last_price") or 0), "pnl": float(p.get("pnl") or 0), "day_pnl": float(p.get("m2m") or 0), "product": p["product"]}
             for p in d.get("net", []) if p.get("quantity")]
+
+
+def day_profit() -> float:
+    """The day's profit or loss, before charges. What you held overnight counts from the last
+    close. Zerodha's own figure for each position adds the day's trades to that."""
+    total = 0.0
+    for h in _call("GET", "/portfolio/holdings") or []:
+        last, close = float(h.get("last_price") or 0), float(h.get("close_price") or 0)
+        if last and close:
+            total += (last - close) * (int(h.get("opening_quantity") or 0) or int(h.get("quantity") or 0) + int(h.get("t1_quantity") or 0))
+    return total + sum(float(p.get("m2m") or 0) for p in (_call("GET", "/portfolio/positions") or {}).get("net", []))
 
 
 def intraday() -> dict[str, int]:

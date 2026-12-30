@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import datetime
 
-from .. import clock, config, desktop, scanner
+from .. import clock, config, desktop, reviews, scanner
 from ..analysis import ranges
 from ..broker import kite
 from ..microstructure import recorder
@@ -27,6 +27,7 @@ from . import accounts, execution, market_days, proposals, research, store
 log = logging.getLogger("skymoney")
 REMIND, REPORT, REPORT_END = "08:45", "15:35", "20:00"
 TRIES = 3
+NEWS_FROM = clock.time(10, 0)  # on a day without trading, when to remind you of the news
 AGAIN, LATE_FILE = 600.0, 1200.0  # seconds until another try, after a fault and while NSE's file is not out
 _lookup = lambda symbol: None  # noqa: E731
 _push = lambda title, text: None  # noqa: E731
@@ -196,11 +197,28 @@ def _remind(at: datetime) -> None:
         tell("Before the market opens", ". ".join(todo) + ".", "warn")
 
 
+def _news_day(at: datetime) -> None:
+    """On a day without trading: one reminder to read the news about what you hold."""
+    if market_days.is_session(at.date()) or at.time() < NEWS_FROM or store.run(at.date().isoformat(), "news"):
+        return
+    held = {}
+    for mode in ("test", *(["power"] if kite.connected() else [])):
+        try:
+            held[mode] = {h["symbol"] for h in accounts.read(mode, _lookup)["held"] if h["kind"] in ("equity", "etf")}
+        except kite.KiteError:
+            continue
+    due = sorted({s for mode, names in held.items() for s in reviews.due(mode, names)})
+    if not due:
+        return
+    store.end(at.date().isoformat(), "news", "done")
+    tell("Read the news about your holdings", f"The market is closed today, but news still comes out. Open Portfolio and press Reanalyze all to search the news about {', '.join(due[:8])}{' and others' if len(due) > 8 else ''}.")
+
+
 def report(session: str) -> dict:
     """The day in numbers. It only reads: positions stay open as planned."""
     ps, out = store.plans(session), {"accounts": {}}
     out["trades"] = [{k: p[k] for k in ("id", "mode", "symbol", "side", "status", "filled", "fill", "note")} for p in ps]
-    out["count"] = {s: sum(p["status"] == s for p in ps) for s in ("done", "closed", "sent", "unsure", "skipped", "failed", "rejected", "expired", "waiting", "approved")}
+    out["count"] = {s: sum(p["status"] == s for p in ps) for s in ("done", "closed", "sent", "unsure", "skipped", "failed", "rejected", "expired", "waiting", "approved", store.BY_HAND)}
     for mode in dict.fromkeys([*proposals.modes(), *(p["mode"] for p in ps)]):
         try:
             a = accounts.read(mode, _lookup)
@@ -215,7 +233,7 @@ def make_report(session: str) -> None:
     out = report(session)
     n, lines = out["count"], []
     for p in out["trades"]:
-        if p["status"] in ("done", "closed", "failed", "unsure", "sent") or p["status"] == "skipped" and p["note"]:
+        if p["status"] in ("done", "closed", store.BY_HAND, "failed", "unsure", "sent") or p["status"] == "skipped" and p["note"]:
             lines.append(f"{'TEST' if p['mode'] == 'test' else 'Real'} {p['symbol']}: {p['note']}")
     for mode, a in out["accounts"].items():
         name = "TEST" if mode == "test" else "Real"
@@ -239,6 +257,7 @@ def step(at: datetime) -> None:
         execution.close_day(_lookup, tell, at)  # a same-day trade must end today, whatever the switches say
     for p in store.expire():
         tell(f"{execution.MONEY[p['mode']]}: {p['symbol']} was not {proposals.verb(p)}", p["note"], "warn")
+    _news_day(at)
     if not on:
         return
     if time.monotonic() - _days > 6 * 3600 or not _days:

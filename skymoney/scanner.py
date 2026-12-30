@@ -11,7 +11,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from . import backtest, brain, clock, config, daytest, db, scorecard
+from . import backtest, brain, clock, config, daytest, db, reviews, scorecard
 from .analysis import ensemble, fundamentals, income, locks, plan, ranges, trend, value
 from .broker.costs import round_trip
 from .data import bars, feeds, funds, news, past, prices, universe, watch
@@ -774,7 +774,7 @@ def detail(symbol: str, on_board: bool = False, view: str = "") -> dict:
     row, s = _find(symbol, on_board, view)
     if not row:
         raise ValueError("Scan this section first")
-    out = {"row": row, "ai": ai_note(symbol, on_board, view), "board": on_board and symbol in beside, "asked": view, "base": _find(symbol, on_board)[1].view,
+    out = {"row": row, "at": s.at, "ai": ai_note(symbol, on_board, view), "board": on_board and symbol in beside, "asked": view, "base": _find(symbol, on_board)[1].view,
            "ready": [v for k, v in ranged if k == symbol]}
     if s.panel is not None and symbol in s.panel.close.columns:
         f = s.panel.frame(symbol).iloc[-260:]
@@ -800,11 +800,12 @@ def _home(symbol: str) -> str | None:
     return next((seg for seg in ("large", "mid", "small", "etf") if any(r["symbol"] == symbol for r in universe.members(seg))), None)
 
 
-def reanalyze(held: list[dict]) -> None:
+def reanalyze(held: list[dict], mode: str = "test") -> None:
     """Judge every share held against its neighbours, with today's prices."""
     out = review(held, True)
     last_review.clear()
     last_review.update(at=time.time(), rows=out)
+    reviews.keep(mode, out, last_review["at"])
 
 
 def review(held: list[dict], by_range: bool = False) -> list[dict]:
@@ -867,7 +868,7 @@ def _review(s: Scan, h: dict, quotes) -> dict:
         verdict, why = "change", f"{reason}. " + (f"{best['label']} is the usual hold for {universe.SEGMENTS[s.segment].lower()}s, and it still pays on average" if usual else f"{best['label']} looks best from today's price")
     else:
         verdict, why = "sell", "No holding period has a positive average result from today's price"
-    return out | {"verdict": verdict, "why": why, "now": now, "left": left, "buy": buy, "sell": sell, "health": health["verdict"], "news": mood, "atr": round(plan.atr_last(f), 2), "best": best["style"] if best and verdict != "sell" else None,
+    return out | {"verdict": verdict, "why": why, "now": now, "left": left, "buy": buy, "sell": sell, "health": health["verdict"], "news": mood, "headlines": s.news.get(symbol, [])[:5], "atr": round(plan.atr_last(f), 2), "best": best["style"] if best and verdict != "sell" else None,
                   "options": [plans[k] for k in plan.PERIODS if k in plans], "sim": futures}
 
 

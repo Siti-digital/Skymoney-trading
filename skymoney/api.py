@@ -14,7 +14,7 @@ from collections import deque
 from datetime import datetime
 from urllib.parse import quote as urlquote
 
-from . import __version__, bot, brain, clock, config, db, desktop, holding, momentum, movers, scanner, scorecard, vault
+from . import __version__, bot, brain, clock, config, db, desktop, holding, momentum, movers, reviews, scanner, scorecard, today, vault
 from .analysis import plan, ranges
 from .analysis.strategies import LIBRARY
 from .automation import accounts, execution, market_days, proposals, research, runner, store
@@ -538,7 +538,7 @@ class Api:
         row = next((r for r in self._search_book() if r["symbol"] == symbol and r["kind"] != "index"), None)
         if not row:
             raise ValueError("That security is not trading on NSE")
-        out = {"row": {**row, "owned": symbol in self._owned()}, "candles": []}
+        out = {"row": {**row, "owned": symbol in self._owned()}, "candles": [], "trades": store.for_share(symbol, self._mode())}
         if row["kind"] in ("equity", "etf"):
             f = prices.load([symbol]).get(symbol)
             if f is not None:
@@ -619,7 +619,7 @@ class Api:
     def detail(self, symbol, on_board=False, view=""):
         """`on_board`: the answer from Top performers, not the one from a section. `view`: the
         same share analysed on another range."""
-        out = scanner.detail(_symbol(symbol), on_board is True, _view(view))
+        out = scanner.detail(_symbol(symbol), on_board is True, _view(view)) | {"trades": store.for_share(symbol, self._mode())}
         try:
             out["mine"] = self._mine(out["row"])
         except KNOWN as exc:  # an account that cannot be read must not hide the analysis
@@ -766,8 +766,19 @@ class Api:
             for h in [*acct["holdings"], *acct["positions"]]:
                 kept, exits = plans.get(h["symbol"]), owned.get(h["symbol"], {}) if h["product"] != "MIS" else {"stop": guards.get(h["tradingsymbol"])}
                 h.update(plan=holding.describe(kept["body"], kept["at"]) if kept and h["product"] != "MIS" else None, stop=exits.get("stop"), target=exits.get("target"))
-            return {"power": True, **acct, "orders": orders, "gtts": kite.gtts()}
-        return {"power": False, **paper.summary(self._lookup), "orders": db.rows("SELECT * FROM orders ORDER BY id DESC LIMIT 200")}
+            held = [*acct["holdings"], *acct["positions"]]
+            return {"power": True, **acct, "orders": orders, "gtts": kite.gtts(), "day": self._extra(lambda: today.power(acct)), "review": reviews.view("power", held)}
+        acct = paper.summary(self._lookup)
+        return {"power": False, **acct, "day": self._extra(lambda: today.test(acct, self._lookup)), "review": reviews.view("test", acct["positions"]), "orders": db.rows("SELECT * FROM orders ORDER BY id DESC LIMIT 200")}
+
+    @staticmethod
+    def _extra(work):
+        """Something nice to have: when it cannot be worked out, the page opens without it."""
+        try:
+            return work()
+        except Exception as exc:
+            log.warning("Day's profit: %s", type(exc).__name__)
+            return None
 
     @call
     def test_order(self, symbol, side, qty, kind, limit, product, stop, target, why=None, short=False):
@@ -775,7 +786,23 @@ class Api:
             raise ValueError("You are in POWER mode")
         if isinstance(qty, bool) or not isinstance(qty, (int, float)):
             raise ValueError("Enter a quantity")
-        return paper.place(self._item(symbol), side, float(qty), kind, _price(limit), product, _price(stop), _price(target), holding.clean(why), short is True)
+        return self._by_hand("test", symbol, side, short is True, lambda: paper.place(self._item(symbol), side, float(qty), kind, _price(limit), product, _price(stop), _price(target), holding.clean(why), short is True))
+
+    def _mode(self) -> str:
+        return "power" if guard.power_on() else "test"
+
+    def _by_hand(self, mode: str, symbol: str, side: str, short: bool, send) -> dict:
+        """Send an order of yours. An approved trade of the automation for the same thing is taken
+        over first, so that it cannot be ordered twice. If yours is refused, it counts again."""
+        taken = store.take_over(mode, symbol, side, short)
+        try:
+            out = send()
+        except guard.Unsure:  # it may have gone through, so the automation must not try as well
+            raise
+        except Exception:
+            store.give_back(taken)
+            raise
+        return {**out, "taken": len(taken)}
 
     @call
     def test_cancel(self, order_id):
@@ -791,7 +818,7 @@ class Api:
     @call
     def reanalyze(self, symbol=""):
         """Check one holding, or all of them, from today's prices. The answer comes through `review`."""
-        only = _symbol(symbol) if symbol else ""
+        only, mode = _symbol(symbol) if symbol else "", self._mode()
         if guard.power_on():
             acct, plans, owned = self._live_account(force=True), {r["symbol"]: r for r in db.rows("SELECT * FROM live_plans")}, self._owned()
             held = [{**h, "stop": owned.get(h["symbol"], {}).get("stop"), "target": owned.get(h["symbol"], {}).get("target"),
@@ -803,11 +830,15 @@ class Api:
                 for h in held if not only or h["symbol"] == only]
         if not held:
             raise ValueError("You do not hold that" if only else "Nothing held yet")
-        return scanner.job.start("review", lambda: scanner.reanalyze(held))
+        return scanner.job.start("review", lambda: scanner.reanalyze(held, mode))
 
     @call
     def review(self):
-        return scanner.last_review or None
+        """The newest answer, with the mood of the market's own headlines beside it."""
+        if not scanner.last_review:
+            return None
+        mood = news.market()
+        return {**scanner.last_review, "until": reviews.until(scanner.last_review["at"]).timestamp(), "market": {"word": mood["word"], "count": mood["count"]}}
 
     @call
     def test_reset(self, phrase):
@@ -815,6 +846,7 @@ class Api:
             raise ValueError("Type RESET to clear the TEST account")
         paper.reset()
         store.drop("test", "The TEST account was reset")
+        reviews.forget("test")
 
     # ---------- the scorecard, which only keeps score ----------
 
@@ -1006,7 +1038,11 @@ class Api:
 
     @call
     def confirm_order(self, ticket):
-        out = guard.confirm(str(ticket))
+        o = guard.ticket(str(ticket))
+        if o and not o.get("exits") and not o.get("cover"):
+            out = self._by_hand("power", o["symbol"], o["side"], bool(o["short"]), lambda: guard.confirm(str(ticket)))
+        else:
+            out = guard.confirm(str(ticket))
         self._live_at = 0
         return out
 
