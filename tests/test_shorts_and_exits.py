@@ -29,6 +29,7 @@ def morning(monkeypatch):
 # ---------- pretend money ----------
 
 def test_a_short_sale_gains_when_the_price_falls(market):
+    config.update({"ride": False})
     short()
     market(100.0)
     step()

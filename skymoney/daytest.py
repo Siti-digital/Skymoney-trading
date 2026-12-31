@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .analysis import ensemble, locks, plan, ranges, trend
+from .analysis import ensemble, locks, plan, ranges, trailing, trend
 from .analysis.strategies import BY_KEY, LIBRARY, atr
 from .backtest import HISTORY, Rules, combined_conviction
 from .broker.costs import charges, round_trip
@@ -114,16 +114,21 @@ def run(days: Days, score: np.ndarray, rules: Rules, slippage: float, live: bool
             qty = int(min(start * rules.risk_pct / 100 / abs(price - stop), start * rules.max_pct / 100 / price, free / (price * 1.003), 0.01 * np.nan_to_num(turnover[j]) / price))
             if qty < 1:
                 continue
-            why, out, k = "3:15 pm", c[end - 1, j], end - 1
+            why, out, k, risk_at, best, rides = "3:15 pm", c[end - 1, j], end - 1, stop, price, False
             for i in range(first, end):
                 if rules.limits and (high_shut if short else low_shut)[i - first, j]:  # nobody is on the other side now, not even at the stop
                     continue
                 if (h[i, j] >= stop) if short else (l[i, j] <= stop):
-                    why, out, k = "Stop loss", way * min(way * stop, way * o[i, j]) if i > first else stop, i
+                    why, out, k = "Past the target" if rides else "Stop loss" if stop == risk_at else "Trailing stop", way * min(way * stop, way * o[i, j]) if i > first else stop, i
                     break
-                if (l[i, j] <= target) if short else (h[i, j] >= target):
+                best = way * max(way * best, way * (l if short else h)[i, j])  # it follows only candles that are over
+                if not rides and ((l[i, j] <= target) if short else (h[i, j] >= target)):
+                    if rules.ride_gap and trailing.early(i - first, end - first) and way * c[i, j] > way * target:
+                        rides, stop = True, trailing.ride(way, price, risk_at, best, stop, target, rules.ride_gap, rules.ride_room)
+                        continue
                     why, out, k = "Target", way * max(way * target, way * o[i, j]) if i > first else target, i
                     break
+                stop = trailing.ride(way, price, risk_at, best, stop, target, rules.ride_gap, rules.ride_room) if rides else trailing.follow(way, price, risk_at, best, stop, rules.trail_start, rules.trail_gap)
             if rules.limits and why == "3:15 pm" and (high_shut if short else low_shut)[-1, j]:  # still locked when the day ends: it is closed the next morning
                 later = o[end:, j]
                 out, why, waited = next((x for x in later if x > 0), out), "Locked, closed the next day", waited + 1
@@ -165,10 +170,10 @@ def lab(p: Panel, daily: Panel, sig: ensemble.Signals, rules: Rules, progress=No
     vote, slip = combined_conviction(sig).to_numpy(), rules.slippage_bps
     main = run(days, vote, rules, slip, progress=progress)
     out = {"mood": "intraday", "days": len(days.days), "stats": main["stats"], "stress_stats": run(days, vote, rules, 2 * slip)["stats"], "paying_stats": run(days, vote, rules, slip, paying=True)["stats"],
-           "trades": main["trades"][::-1][:200], "waited": main["waited"], "stops": {k: sum(t["why"] == k for t in main["trades"]) for k in ("Target", "Stop loss", "3:15 pm")}}
+           "trades": main["trades"][::-1][:200], "waited": main["waited"], "stops": {k: sum(t["why"] == k for t in main["trades"]) for k in ("Target", "Stop loss", "Trailing stop", "Past the target", "3:15 pm")}}
     down = run(days, 1 - vote, rules, slip, short=True)  # short sales, kept apart from the Buys
     out["shorts"] = {"stats": down["stats"], "stress_stats": run(days, 1 - vote, rules, 2 * slip, short=True)["stats"], "paying_stats": run(days, 1 - vote, rules, slip, paying=True, short=True)["stats"], "waited": down["waited"],
-                     "stops": {k: sum(t["why"] == k for t in down["trades"]) for k in ("Target", "Stop loss", "3:15 pm")}, "values": [round(float(x)) for x in down["values"]]}
+                     "stops": {k: sum(t["why"] == k for t in down["trades"]) for k in ("Target", "Stop loss", "Trailing stop", "Past the target", "3:15 pm")}, "values": [round(float(x)) for x in down["values"]]}
     first, last = days.days[0][2], np.array([end - 1 for *_, end in days.days])
     group = p.close.iloc[last].div(p.open.iloc[first]).mean(axis=1).to_numpy() * rules.capital
     index = p.index.iloc[last].to_numpy() / p.index.iloc[days.days[0][1]] * rules.capital

@@ -222,7 +222,7 @@ def test_a_section_in_intraday_mood_is_ranked_and_promised_for_one_day(short, mo
     monkeypatch.setattr(scanner.universe, "pick", lambda *a: (items, len(items)))
     monkeypatch.setattr(ensemble, "split_votes", lambda bull, bear: (90, 10))
     s = scanner.build("mid", 12, "", {}, view="1D")
-    assert len(s.rows) == 12 and any(r["top"] for r in s.rows) and {r["period"] for r in s.rows if r["plan"]} <= {"1D", None}
+    assert len(s.rows) == 12 and any(r["top"] for r in s.rows) and {r["period"] for r in s.rows if r["plan"]} == {"intraday"}
     kept = db.rows("SELECT * FROM promises")
     assert kept and {(x["view"], x["days"]) for x in kept} == {("1D", 1)}
 

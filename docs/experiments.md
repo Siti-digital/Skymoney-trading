@@ -786,3 +786,115 @@ These are before costs.
 **Verdict: the borders stay, because both zones are neither rare nor common.** The leads are small and changed from one half of the time to the other: Strong Buy in large caps was +0.51% in one and -0.90% in the other. In large caps, shares in Strong Sell even did best. So the names describe the votes and promise nothing. The screen says so.
 
 In the middle case 14 of 20 strategies take a side. Buys with fewer than 9 voices are under 0.5% of all cases and were not clearly worse, so there is no rule about them, only a note.
+
+## 19. Can a same-day target be reached? (31 December 2026)
+
+**Question, from the owner.** In TEST trades the target was hardly ever reached. Is it too far away?
+
+**How far shares go in a day.** 527,000 share-days since December 2021, today's lists, measured from the opening price. One ATR is a share's usual daily swing, 2.5% to 3.5% of its price. It was reached on this many days:
+
+| Distance above the open | 0.2 ATR | 0.3 | 0.45 | 0.65 | 0.9 | 1.2 |
+|---|---|---|---|---|---|---|
+| Large cap | 69% | 56% | 40% | 25% | 14% | 7% |
+| Small cap | 68% | 55% | 40% | 26% | 15% | 8% |
+
+**The engine's plans.** 15-minute candles of 498 shares, 47 trading days from 23 October to 31 December 2026. The strongest 10 Buys of each section are bought at 9:30 and sold at the stop, the target or 3:15 pm. Costs are 0.31%.
+
+| Target, stop | Target reached | Stop reached | Ended above zero | Average after costs |
+|---|---|---|---|---|
+| Plan of today (on average 0.99 and 0.77 ATR) | 13% | 19% | 40% | -0.28% |
+| 0.3 and 0.5 ATR | 50% | 25% | 54% | -0.29% |
+| 0.45 and 0.5 ATR | 35% | 27% | 46% | -0.26% |
+| 0.65 and 0.5 ATR | 20% | 28% | 42% | -0.24% |
+| No target, stop 0.5 ATR | | 28% | 41% | -0.18% |
+
+The engine promised 14.8% and got 12.9%, so its percentages are about right. On the same trades, the target of 0.45 ATR earned 0.02% more than today's plan, with an error of 0.05%, which is nothing. Short sales: 19% reached, 27% stopped, -0.31%.
+
+**Why it is so far.** The costs are the same for every trade, so the plan with the widest stop loses least for each rupee risked. The target must be at least 1.1 times as far as the stop, and so it ends up a whole day's swing away.
+
+**Verdict: the target is hard to reach, and a nearer one wins more often but does not earn more.** Every combination lost after costs, in both halves of the time and in all three sections.
+
+**How far to trust it.** 47 days is little. How often a distance is reached rests on five years and is solid.
+
+## 20. Same-day targets that are reached 1 time in 4 (31 December 2026)
+
+**Wish, from the owner.** After test 19: bring the target nearer, so that it is reached in about 1 of 4 trades.
+
+**What was tried.** A same-day plan needs a target that is reached first in at least 25% of its simulated futures. If a share has none, the plan with the best chance is taken. This holds for buys and short sales. Longer holds are unchanged.
+
+**Method.** As in test 19: the strongest 10 Buys of each section, and shares with 65% Sell votes. 47 days, cut into two halves.
+
+| | Target reached | First half, second half | Stop reached | Ended above zero | Average after costs |
+|---|---|---|---|---|---|
+| Buys, before | 13% | 15%, 11% | 19% | 40% | -0.28% |
+| Buys, target at least 1.1 times the stop | 26% | 29%, 23% | 34% | 37% | -0.31% |
+| **Buys, target at least 0.65 times the stop** | **26%** | 28%, 24% | 17% | 41% | -0.30% |
+| Short sales, before | 19% | | 27% | 42% | -0.31% |
+| **Short sales, new** | **26%** | 26%, 26% | 18% | 45% | -0.29% |
+
+Four mixes of aim and smallest reward were compared, and three aims before that. A target that must stay farther than the stop pulls the stop closer as well. Then more trades are stopped, and fewer end above zero.
+
+**Verdict: the wish was met, but it does not earn more. The owner took it back before it was released,** and chose the old targets with a trailing stop (test 21). The averages differ by less than their error of 0.13%. The target would lie 0.57 ATR away and the stop 0.83, so one stop costs about as much as one and a half targets bring.
+
+**How far to trust it.** The plan promised 33% where 26% came true, because it counts the whole day and the trade begins at 9:30. 47 days is little.
+
+## 21. A stop loss that follows the price (1 January 2027)
+
+**Idea, from the owner.** Keep the target and the stop as they are, and let the stop follow a trade that goes well.
+
+**What others found.** [Kaminski and Lo](https://dspace.mit.edu/handle/1721.1/114876) show that a stop lowers the average result if prices move at random, and can help if moves tend to go on. A [study of 25,997 American shares](https://www.cxoadvisory.com/technical-trading/trailing-stop-loss-effectiveness-for-stocks) from 1926 to 2016 found less risk and lower returns with trailing stops. These were read in summaries, not in full.
+
+**The rule.** One R is the distance from the entry to the first stop. When a trade is 1 R in profit, the stop moves to 0.5 R behind the best price, and never back. Target and 3:15 pm still count. The stop follows only candles that are over.
+
+**Same-day trades.** The trades of test 19: 1,301 Buys and 5,037 short sales on 47 days. "Difference" is against the fixed stop on the same trades, with its error.
+
+| From, behind | Buys above zero | Difference | Shorts above zero | Difference |
+|---|---|---|---|---|
+| Fixed stop | 40.4% | | 41.5% | |
+| At once, 0.5 R | 31.2% | -0.03% ± 0.07 | 34.2% | +0.03% ± 0.07 |
+| 0.5 R, 0.5 R | 38.4% | -0.04% ± 0.04 | 41.7% | 0.00% ± 0.03 |
+| **1 R, 0.5 R** | **42.1%** | -0.01% ± 0.03 | **44.2%** | -0.01% ± 0.02 |
+| 1 R, 1 R | 40.3% | -0.01% ± 0.02 | 42.0% | -0.01% ± 0.02 |
+
+**Longer holds.** Four years of daily candles, the companies of the time, up to 100 a section. The last column takes the same trades one by one.
+
+| Plan | Fixed stop, a year | 1 R and 0.5 R, a year | Trades won | Same trades |
+|---|---|---|---|---|
+| Large, positional | 8.4% | 7.4% | 42% to 50% | -0.30% ± 0.86 |
+| Mid, positional | 14.6% | 15.2% | 52% to 61% | -0.80% ± 1.02 |
+| Small, positional | 10.4% | 15.3% | 44% to 59% | -1.53% ± 1.24 |
+| Large, short swing | -10.4% | -11.2% | 42% to 46% | -0.04% ± 0.09 |
+| Small, short swing | -15.5% | -18.1% | 42% to 45% | -0.08% ± 0.11 |
+
+An account can gain while its trades lose a little, because money comes free sooner for the next trade. That depends on luck in which trade comes next, so the last column is the fairer one.
+
+**Verdict: it wins more often, and does not earn more.** It turns some losers into small winners, and some big winners into small ones. It is on for same-day trades, where it costs next to nothing, and off for longer ones. Both can be changed in Settings and for each trade. TEST only: real orders keep their stop.
+
+**How far to trust it.** Twelve same-day settings with a target and five longer ones were compared, so the best of them is partly luck. 47 days is little.
+
+## 22. Holding on when the target comes early (1 January 2027)
+
+**Idea, from the owner.** If the target is reached in the first half of the planned time, do not sell. Move the stop to the target, and let it follow the price from there.
+
+**Same-day trades.** The trades of test 19 that reached their target before 12:22: 124 Buys and 412 short sales with 1-minute candles. The gain is against selling at the target, as a share of the price, with its error. The stop follows 0.5 R behind the best price.
+
+| Where the stop goes | Buys | Shorts | Sold within 5 minutes |
+|---|---|---|---|
+| **At the target** | +0.10% ± 0.07 | +0.07% ± 0.04 | 82% and 87% |
+| 0.1 R before it | +0.13% ± 0.16 | +0.06% ± 0.20 | 39% and 30% |
+| 0.2 R before it | +0.24% ± 0.24 | +0.14% ± 0.22 | 14% and 12% |
+| 0.5 R before it | +0.19% ± 0.24 | +0.14% ± 0.27 | 5% and 5% |
+
+**Longer holds.** Four years of daily candles, about 40 early targets a row. A day that reached the target but closed below it counts as sold at the target. "Whole account" is a year, selling at the target against holding on.
+
+| Plan | Same trades | Whole account |
+|---|---|---|
+| Large, six months | +1.31% ± 1.04 | 8.5% to 6.1% |
+| Large, positional | +0.61% ± 0.66 | 8.4% to 6.9% |
+| Mid, six months | +1.43% ± 1.10 | 13.0% to 13.3% |
+| Mid, positional | +1.55% ± 1.59 | 14.6% to 17.4% |
+| Small, positional | +0.39% ± 0.42 | 10.4% to 11.3% |
+
+**Verdict: it helps a little and hardly ever costs anything.** With the stop at the target, the gain that was reached is kept. Most same-day trades are sold at once by the next small dip, and a few run on. With room before the target more trades run on, but over half of them end below it, and the gain is not certain. The rule is on, without room. Room can be set in Settings.
+
+**How far to trust it.** Only about 1 trade in 10 reaches its target early, so the effect on all same-day trades is about 0.01%. The result is a little too kind: a dip within one minute, or within one day for longer holds, is not seen. The accounts differ in both directions, because holding on also keeps money from the next trade.

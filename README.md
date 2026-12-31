@@ -15,7 +15,7 @@ Personal use only. It is a decision aid, not investment advice, and it can lose 
 Windows may say "Windows protected your PC", because the file is not signed. If you trust this page, choose **More info**, then **Run anyway**. To check that your download is the file from here, run `Get-FileHash Skymoney.exe` in PowerShell and compare:
 
 ```
-9F3DF6B6AF063C7AD02AD511A4F51C4E3A1A3943E713F0A30DF8C5736D38B40F
+0533B56C60012E82C1A799624B69D03D2E7F71D9C237CCB87421AA6647F40E22
 ```
 
 ### If you are testing it for the first time
@@ -156,6 +156,11 @@ The "hits target first" chances were checked on 88,499 plans from 2018 to 2026. 
 - **Real money in Intraday mood** gets a suggestion only when the trade is expected to pay after costs. In the backtest of 28 December 2026 not one trade was. With TEST money the trades are suggested anyway, and each says what it is expected to lose.
 - **Real same-day trades** get a stop loss at Zerodha at once. Skymoney has to stay open to sell at the target or at 3:10 pm. If it cannot sell, it tells you to do it in Kite.
 - **Short sales** can be switched on in Settings, for Intraday mood and TEST money only. They lost money after costs in every test. A share locked at its upper limit cannot be bought back, and the loss can then be larger than what you put in.
+- **Sell by**, in the order form, says when a buy ends: 3:15 pm the same day, or later. In Intraday mood it starts on 3:15 pm.
+- **Same-day targets are far.** About 13 in 100 are reached, and most trades end at 3:15 pm. In [a test](docs/experiments.md) nearer targets were reached more often but did not earn more.
+- **Trailing stop loss (TEST only).** Once a trade has gained as much as it risked, the stop loss follows the best price and never moves back. Bought at 100 with a stop of 98, the stop moves to 101 when the price reaches 102. It is on for same-day trades and off for longer ones. Change it in Settings, or for one trade in the order form or under Manage. In [a test](docs/experiments.md) more trades ended in profit, but they did not earn more.
+- **Target hit early (TEST only).** If a trade reaches its target in the first half of its planned time, it is not sold. The stop loss moves to the target, follows the best price from there, and the portfolio marks the trade in blue: **Target hit, holding for more**. A longer trade needs a holding period for this. In [a test](docs/experiments.md) it gained a little and hardly ever lost. Most same-day trades were still sold within five minutes. Settings has the switch.
+- **Convert to longterm (TEST only).** A share bought for the same day can be kept: Portfolio, **Manage**, **Convert to longterm**, before 3:15 pm. You pay the difference to delivery charges, and Skymoney then shows which holding period fits. Short sales cannot be converted. For real money, use Convert in Zerodha's Kite app.
 - **Momentum** is a rule about the past year and does not follow the mood.
 
 ## What the backtests showed

@@ -180,3 +180,4 @@ body.open .wide-only { display: none; } body.open .head { gap: 12px; } body.open
 body.dragging { cursor: col-resize; user-select: none; }
 body.full #side { grid-area: 3 / 2 / 4 / 4; width: auto; border-left: 0; } body.full #grip { grid-area: 3 / 2 / 4 / 4; } body.full #main { visibility: hidden; }
 body.full #side section { padding-left: max(16px, (100% - 1100px) / 2); padding-right: max(16px, (100% - 1100px) / 2); }
+.rides { display: flex; width: max-content; align-items: center; gap: 6px; margin-top: 4px; padding: 1px 8px; border: 1px solid var(--blue); border-radius: 999px; color: var(--blue-ink); font-size: 11.5px; font-weight: 600; white-space: nowrap; } .rides::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); }

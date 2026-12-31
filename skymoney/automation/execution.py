@@ -238,7 +238,8 @@ def _send_test(p: dict, item: dict, limit: float, q, tell) -> bool:
     if not store.claim(p["id"]):
         return False
     try:
-        out = paper.place(item, p["side"], b["qty"], "LIMIT", limit, b.get("product", "CNC"), b["stop"], b["target"], _why(b), short=bool(b.get("short")))
+        out = paper.place(item, p["side"], b["qty"], "LIMIT", limit, b.get("product", "CNC"), b["stop"], b["target"], _why(b), short=bool(b.get("short")),
+                          trail=config.get("trail_day" if b.get("product") == "MIS" else "trail_long"))
     except paper.OrderError as exc:
         store.mark(p["id"], "failed", str(exc))
         tell(f"TEST: {p['symbol']} was not sent", str(exc), "bad")
@@ -394,6 +395,8 @@ def _close_test(p: dict, lookup, tell, at) -> None:
     sold = db.one("SELECT SUM(qty) AS n, SUM(qty*fill) AS v, SUM(pnl) AS pnl, MAX(note) AS note FROM orders WHERE symbol=? AND side=? AND product='MIS' AND status='FILLED' AND id>?", (p["symbol"], way, int(p["order_id"] or 0)))
     if sold["n"]:
         _closed(p, f"{'Bought back' if way == 'BUY' else 'Sold'} {sold['n']:g} at {_money(sold['v'] / sold['n'])}: {sold['note'].lower()}. Result after costs {_money(sold['pnl'])}", tell, sold["pnl"] > 0)
+    elif db.one("SELECT 1 AS x FROM positions WHERE symbol=?", (p["symbol"],)):
+        _closed(p, "You converted it to longterm, so it is now one of your holdings", tell)
     else:
         _closed(p, "The TEST account was reset", tell)
 

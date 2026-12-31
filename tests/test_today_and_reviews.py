@@ -5,7 +5,7 @@ import time
 import pytest
 from test_automation import MONDAY, TUESDAY, lookup, moment, pick, world  # noqa: F401
 
-from skymoney import db, reviews, today
+from skymoney import config, db, reviews, today
 from skymoney.api import Api
 from skymoney.automation import market_days, proposals, runner, store
 from skymoney.broker import guard, kite, paper
@@ -162,6 +162,16 @@ def test_ordering_it_yourself_stops_the_automation(world, api):
     world.go(), world.go()
     assert db.one("SELECT COUNT(*) AS n FROM orders WHERE symbol='ABC'")["n"] == 1
     assert store.propose(TUESDAY, "test", {**pick(), "qty": 10}, proposals.expiry(TUESDAY)) == (i, "kept")
+
+
+def test_a_trailing_stop_is_asked_for_by_you_and_by_the_settings(world, api):
+    trail = lambda: db.one("SELECT trail FROM orders ORDER BY id DESC")["trail"]
+    api.test_order("ABC", "BUY", 10, "LIMIT", 101.0, "CNC", 90.0, 130.0, None, False, True)
+    assert trail() == 1
+    config.update({"trail_long": True})  # the automation follows the settings
+    approved(symbol="XYZ")
+    world.go(), world.go()
+    assert db.one("SELECT trail FROM orders WHERE symbol='XYZ'")["trail"] == 1
 
 
 def test_a_refused_order_gives_the_approval_back(world, api):

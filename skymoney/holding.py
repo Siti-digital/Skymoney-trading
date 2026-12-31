@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 
 from . import clock, db
-from .analysis import locks, plan
+from .analysis import locks, plan, trailing
 from .data import watch
 from .data.prices import INDEX
 
@@ -48,14 +48,24 @@ def locked(held: dict[str, tuple[float, str]], quotes: dict, ring) -> int:
     return count
 
 
-def sessions_since(ts: float) -> int:
-    """Trading days completed or running since the day of `ts`."""
-    start, today = datetime.fromtimestamp(ts, clock.IST).date(), clock.now().date()
+def sessions_since(ts: float, until: float | None = None) -> int:
+    """Trading days completed or running since the day of `ts`, up to today or the day of `until`."""
+    start, today = datetime.fromtimestamp(ts, clock.IST).date(), clock.day_of(until) if until else clock.now().date()
     found = db.hist_get(INDEX, 0)  # NIFTY's own days leave out holidays
     days = [date.fromordinal(int(d)) for d in found[0]] if found is not None else []
     # Days since that history was saved are counted as weekdays.
     begin = max(start, days[-1] if days else start) + timedelta(days=1)
     return sum(start < d <= today for d in days) + (int(np.busday_count(begin, today + timedelta(days=1))) if begin <= today else 0)
+
+
+def early(pos: dict, at: float) -> bool:
+    """Whether `at` is still in the first half of the time a TEST position was meant to be held.
+    Without a holding period nobody can say, so then it is not."""
+    if pos["product"] == "MIS":
+        opened = datetime.fromtimestamp(pos["opened"], clock.IST)
+        return trailing.early(at - pos["opened"], datetime.combine(opened.date(), clock.INTRADAY_EXIT, clock.IST).timestamp() - pos["opened"])
+    p = json.loads(pos["plan"]) if pos["plan"] else {}
+    return p.get("period") in plan.EVERY and trailing.early(sessions_since(p.get("start") or pos["opened"], at), plan.EVERY[p["period"]].days)
 
 
 def describe(body: str | dict | None, opened: float) -> dict | None:

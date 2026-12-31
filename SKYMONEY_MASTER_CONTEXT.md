@@ -2,7 +2,7 @@
 
 Everything a person or an AI assistant needs to know before working on this project. **Keep it current:** every change to the software also updates this file (the section it touches, and the change log at the end).
 
-Last updated: 31 December 2026. Version 1.1.0.
+Last updated: 1 January 2027. Version 1.1.0.
 
 **This repository is public.** Never write keys, passwords, email addresses, account numbers or paths of a private computer here or anywhere else in it.
 
@@ -139,6 +139,20 @@ A holding is judged Sell when its buy votes fall below 35%, the same rule as in 
 - States of a trade: waiting, approved, sending, sent, unsure, done, closed, hand, skipped, rejected, expired, withdrawn, failed.
 - Real money also needs POWER on, that day's Zerodha sign-in, live prices and **Allow real orders**.
 
+### Same-day trades
+
+- In the Intraday mood every share opens on the plan that is out by 3:15 pm, and the order form has **Sell by**: 3:15 pm (product MIS) or Later (delivery, CNC). Only MIS trades are closed by themselves. Short sales are always MIS.
+- TEST closes them at the stop, the target or the first price from 3:15 pm. A share that does not trade after 3:15 pm is closed at its last price at 3:31 pm. If the app was closed, this is done at the next start.
+
+### Trailing stop loss (TEST and Backtest)
+
+- The rule is one function, `analysis/trailing.py: follow`. Distances are counted in R, the distance from the entry to the first stop. From `trail_start` (1 R of profit) the stop stays `trail_gap` (0.5 R) behind the best price and never moves back. The target and 3:15 pm still count.
+- `trail_day` (on) and `trail_long` (off) set the start value of the order form, the backtest page and the automation's TEST trades. Each trade can be switched in the order form or under Manage in the portfolio.
+- `broker/paper.py` keeps `trail`, `first_stop` and `best` with each position. A stop moved by hand follows only later prices. Days on which the app was closed are replayed from daily candles: a day's best price counts from the next day on.
+- **Early target (`ride`, on).** A target reached in the first half of the planned time (`holding.early`: entry to 3:15 pm, or trading days of the holding period) does not sell. `paper._ride` puts the stop at the target, or `ride_room` R before it (0), switches the trailing on and notes the time in `hit`. From then on the stop follows at any profit, the target is no exit, and the portfolio shows a blue "Target hit, holding for more". Without a holding period a delivery share is sold at its target. Backtests: `Rules.ride_gap`.
+- **Convert to longterm.** `paper.convert` turns a same-day TEST buy into a delivery holding before 3:15 pm, charges the difference, drops the plan, and the screen starts Reanalyze to choose a holding period. Not for short sales, and not for real orders.
+- Real orders do not trail, are sold at their target and cannot be converted here. Zerodha's own trailing stop covers delivery but not same-day trades, and its public API documents have no field for it (January 2027).
+
 ## 8. Real money
 
 `guard.prepare` checks an order and returns a ticket that lives 60 seconds; `guard.confirm` spends it once. Limits (defaults): ₹25,000 an order, 10 orders a day, ₹5,000 loss a day. Each real buy gets a stop loss and a target waiting at Zerodha (GTT); the sale at the stop has a lowest price 3% below it, or 1% for shares with a 5% daily limit. Skymoney looks once a minute whether real holdings are still protected and gives a red warning if not. Zerodha needs a registered static IP address for API orders, and a new sign-in every day.
@@ -151,6 +165,9 @@ Full tables are in `docs/experiments.md` and `README.md`.
 - **Short holds lose to costs.** The old 1 to 6 week plan trailed holding in large and mid caps.
 - **Intraday and short sales** lost money after costs.
 - **Plain momentum** did best in small and mid caps, but fell more than 70% along the way.
+- **Same-day targets** are reached in 13% of trades, because they lie about a whole day's swing away. Nearer ones (26%) were tried and taken back by the owner: they earn no more after costs (tests 19 and 20).
+- **A trailing stop** wins more often and earns no more (test 21). Same-day Buys above zero: 40% to 42%, shorts 42% to 44%. Longer holds: the same trades earn slightly less.
+- **Holding on after an early target** gains a little and hardly ever loses (test 22): +0.1% on same-day trades that got there, about +1% on longer ones. 82% to 87% of same-day ones are sold within 5 minutes.
 - **"Hits target first" chances** were right within 1.5 points on average.
 - **The speedometer zones, fair value and analysing more companies** showed no gain.
 
@@ -188,6 +205,8 @@ python tools/build_linux.py
 
 | Date | Change |
 |---|---|
+| 1 Jan 2027 | Trailing stop loss for TEST trades, the automation's TEST trades and both backtests (test 21). Holding on after an early target (test 22). Convert to longterm. Windows and Linux builds |
+| 31 Dec 2026 | Intraday buys placed by hand are same-day trades (they were delivery, so they stayed open overnight), **Sell by** in the order form, and same-day trades in shares without a late price are closed too. Nearer same-day targets were tried and taken back (tests 19 and 20) |
 | 31 Dec 2026 | Approving a trade opens the share with its numbers in the order form, and ordering it yourself stops the automation from ordering it too. Reanalyze results are kept until 9 am of the next trading day, with a news reminder on days without trading. The day's profit in Portfolio. This file. Windows build only |
 | 29 Dec 2026 | Details pane of any width, developer's name. Before that: sections and numbers for the automation, locked-share protection, costs of the own trade size, speedometer |
 | 28 Dec 2026 | Holding times with candles of their own, Longterm and Intraday moods, automation, fair value, order book |

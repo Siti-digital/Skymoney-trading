@@ -16,7 +16,7 @@ from statistics import NormalDist
 import numpy as np
 import pandas as pd
 
-from .analysis import locks, plan
+from .analysis import locks, plan, trailing
 from .analysis.ensemble import REFIT, Signals, buy_share, calibrate
 from .analysis.strategies import BY_KEY, LIBRARY, atr
 from .broker.costs import CASH_RATE, CASH_TAX, charges, income_tax, round_trip
@@ -46,6 +46,10 @@ class Rules:
     limits: bool = True  # a share locked at its daily limit cannot be sold, and is not bought for a while after
     after: int = locks.AFTER
     after_up: int = locks.AFTER_UP
+    trail_start: float = 1.0  # the stop begins to follow at this profit, counted in distances to the first stop
+    trail_gap: float = 0.0  # and stays this far behind the best price. 0: it does not follow
+    ride_gap: float = 0.0  # after a target reached early, the stop goes to the target and then stays this far behind. 0: sell at the target
+    ride_room: float = 0.0  # how far below the target that stop begins, in the same distances
 
 
 def first_day(n: int) -> int:
@@ -153,8 +157,8 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
                 cash -= cost
                 costs += cost - qty * o[t, j]
                 open_[j] = {"qty": qty, "price": price, "cost": cost, "stop": stop, "target": target, "day": t, "max_days": max_days, "dividends": 0.0,
-                            "risk": qty * (price - stop), "leave": "", "mark": price}
-        # 2. the day itself: stop before target
+                            "risk": qty * (price - stop), "leave": "", "mark": price, "first": stop, "best": price, "hit": False}
+        # 2. the day itself: stop before target. A trailing stop follows in the evening, because a day does not tell which came first
         for j in list(open_):
             x = open_[j]
             if not c[t, j] > 0:  # no price for over a week: merged, suspended or delisted
@@ -168,11 +172,15 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
                 elif not x["leave"]:
                     x["leave"] = "Time limit" if t - x["day"] >= x["max_days"] else "Signal turned" if score[t, j] < LEAVE else ""
             elif l[t, j] <= x["stop"]:
-                close(j, min(x["stop"], o[t, j] if t > x["day"] else x["stop"]) * (1 - slip), t, "Stop loss")
-            elif h[t, j] >= x["target"]:
+                close(j, min(x["stop"], o[t, j] if t > x["day"] else x["stop"]) * (1 - slip), t, "Past the target" if x["hit"] else "Trailing stop" if x["stop"] > x["first"] else "Stop loss")
+            elif h[t, j] >= x["target"] and not x["hit"] and not (rules.ride_gap and trailing.early(t - x["day"], x["max_days"]) and c[t, j] > x["target"]):
                 close(j, max(x["target"], o[t, j] if t > x["day"] else x["target"]) * (1 - slip), t, "Target")
             else:
-                x["mark"] = c[t, j]
+                x["mark"], x["best"] = c[t, j], max(x["best"], h[t, j])
+                if x["hit"] or h[t, j] >= x["target"]:  # a day that closes below its target was sold there, as before
+                    x["hit"], x["stop"] = True, trailing.ride(1, x["price"], x["first"], x["best"], x["stop"], x["target"], rules.ride_gap, rules.ride_room)
+                else:
+                    x["stop"] = trailing.follow(1, x["price"], x["first"], x["best"], x["stop"], rules.trail_start, rules.trail_gap)
                 if t - x["day"] >= x["max_days"]:
                     x["leave"] = "Time limit"
                 elif score[t, j] < LEAVE:

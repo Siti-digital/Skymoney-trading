@@ -21,6 +21,14 @@ SPEC: dict[str, tuple] = {
     "slippage_bps": (10.0, 0.0, 200.0),
     "futures": (5_000, 500, 10_000),  # simulated price paths behind each live plan
     "min_buy_pct": (65, 50, 95),
+    # A stop loss that follows the best price (diary, test 21). Distances are counted in the distance to the first stop
+    "trail_day": (True,),  # new same-day trades start with it
+    "trail_long": (False,),  # and longer ones
+    "trail_start": (1.0, 0.0, 5.0),  # the profit at which it begins to follow
+    "trail_gap": (0.5, 0.1, 5.0),  # how far behind the best price it stays
+    # A target reached in the first half of the planned time (diary, test 22): the stop goes to the target and the trade is held on
+    "ride": (True,),
+    "ride_room": (0.0, 0.0, 1.0),  # how far before the target that stop begins, in the same distances
     "mood": ("long", ("long", "intraday")),  # which candles the strategies read: daily, or 15 minutes for the next day
     # The usual hold for strong and average companies, by section (diary, test 5). "best" picks for each share
     "hold_large": ("6M", ("best", "3M", "6M", "9M", "1Y")),

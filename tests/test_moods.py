@@ -217,6 +217,7 @@ def test_a_same_day_trade_is_dropped_after_two(world, intraday):  # noqa: F811
 
 
 def test_a_test_trade_is_followed_to_its_end(world, intraday):  # noqa: F811
+    config.update({"ride": False})
     plan_ = approved(**DAY)
     assert send(world) == 1
     world.now += timedelta(minutes=1)

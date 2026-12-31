@@ -258,7 +258,7 @@ class Api:
                     out[s]["stop"], out[s]["target"] = g["triggers"][0], g["triggers"][1]
             return out
         acct = paper.summary(self._lookup)
-        return {p["symbol"]: {"qty": p["qty"], "avg": p["avg"], "stop": p["stop"], "target": p["target"], "weight": 100 * p["value"] / max(acct["total"], 1)}
+        return {p["symbol"]: {"qty": p["qty"], "avg": p["avg"], "product": p["product"], "stop": p["stop"], "target": p["target"], "hit": p["hit"], "weight": 100 * p["value"] / max(acct["total"], 1)}
                 for p in acct["positions"] if p["qty"] > 0}
 
     def _capital(self) -> tuple[float, float]:
@@ -289,8 +289,11 @@ class Api:
                 caught_up = True
                 if n:
                     self._notify(f"{n} TEST position{'s' if n > 1 else ''} hit a stop or target while the app was closed")
-            before = db.one("SELECT COALESCE(MAX(done),0) AS t FROM orders")["t"]
+            before, rode = db.one("SELECT COALESCE(MAX(done),0) AS t FROM orders")["t"], {p["symbol"] for p in paper.positions() if p["hit"]}
             if paper.step(self._lookup):
+                for p in paper.positions():
+                    if p["hit"] and p["symbol"] not in rode:
+                        runner.tell(f"TEST: {p['symbol']} hit its target early", f"It is held on to gain more. It is {'bought back' if p['qty'] < 0 else 'sold'} if the price turns to {rupees(p['stop'], 2)}", "good")
                 for o in db.rows("SELECT * FROM orders WHERE done>? OR (done=? AND status!='PENDING') ORDER BY id DESC LIMIT 5", (before, before)):
                     if o["status"] == "FILLED":
                         text = f"TEST {o['side'].lower()} filled: {o['qty']:g} {o['symbol']} at {rupees(o['fill'], 2)}" + (f" ({o['note']})" if o["note"] != "Filled" else "")
@@ -728,6 +731,7 @@ class Api:
         shape = {"enter": (0.5, 0.95, float), "max_positions": (1, 50, int), "stop_atr": (0.5, 8, float), "target_r": (0.5, 8, float), "max_days": (2, 250, int), "capital": (5_000, 1e8, float),
                  "risk_pct": (0.1, 5, float), "futures": (500, 10_000, int)}
         options = dict(options or {})
+        trail, ride = options.pop("trail", False) is True, options.pop("ride", False) is True
         years, this_year = options.pop("years", None), clock.now().year
         if years is not None:
             if not isinstance(years, (list, tuple)) or len(years) != 2 or any(isinstance(y, bool) or y != int(y) for y in years):
@@ -746,6 +750,10 @@ class Api:
             if k not in shape or isinstance(v, bool) or not isinstance(v, (int, float)) or not shape[k][0] <= v <= shape[k][1]:
                 raise ValueError(f"Check the value for {k.replace('_', ' ')}")
             clean[k] = shape[k][2](v)
+        if trail:
+            clean |= {"trail_start": config.get("trail_start"), "trail_gap": config.get("trail_gap")}
+        if ride:
+            clean |= {"ride_gap": config.get("trail_gap"), "ride_room": config.get("ride_room")}
         if intraday:
             clean.pop("exits")
             return scanner.job.start("backtest", lambda: scanner.run_day_backtest(segment, count, sector, clean))
@@ -781,12 +789,12 @@ class Api:
             return None
 
     @call
-    def test_order(self, symbol, side, qty, kind, limit, product, stop, target, why=None, short=False):
+    def test_order(self, symbol, side, qty, kind, limit, product, stop, target, why=None, short=False, trail=False):
         if guard.power_on():
             raise ValueError("You are in POWER mode")
         if isinstance(qty, bool) or not isinstance(qty, (int, float)):
             raise ValueError("Enter a quantity")
-        return self._by_hand("test", symbol, side, short is True, lambda: paper.place(self._item(symbol), side, float(qty), kind, _price(limit), product, _price(stop), _price(target), holding.clean(why), short is True))
+        return self._by_hand("test", symbol, side, short is True, lambda: paper.place(self._item(symbol), side, float(qty), kind, _price(limit), product, _price(stop), _price(target), holding.clean(why), short is True, trail is True))
 
     def _mode(self) -> str:
         return "power" if guard.power_on() else "test"
@@ -809,11 +817,18 @@ class Api:
         paper.cancel(int(order_id))
 
     @call
-    def test_exits(self, symbol, stop, target, why=None):
+    def test_exits(self, symbol, stop, target, why=None, trail=None):
         """Move the exits of a TEST position, and its holding period when `why` names one."""
         item, why = self._item(symbol), holding.clean(why)
         q = feeds.quotes([item]).get(symbol) if why and item["kind"] in ("equity", "etf") else None
-        paper.set_exits(symbol, _price(stop), _price(target), why, q.price if q else None)
+        paper.set_exits(symbol, _price(stop), _price(target), why, q.price if q else None, trail if isinstance(trail, bool) else None)
+
+    @call
+    def test_convert(self, symbol):
+        """Keep a same-day TEST buy as a delivery holding."""
+        if guard.power_on():
+            raise ValueError("You are in POWER mode")
+        paper.convert(_symbol(symbol))
 
     @call
     def reanalyze(self, symbol=""):
@@ -826,7 +841,7 @@ class Api:
                     for h in [*acct["holdings"], *acct["positions"]]]
         else:
             held = paper.summary(self._lookup)["positions"]
-        held = [{**{k: h.get(k) for k in ("symbol", "avg", "qty", "stop", "target", "plan", "product")}, "kind": (self._lookup(h["symbol"]) or {}).get("kind", "")}
+        held = [{**{k: h.get(k) for k in ("symbol", "avg", "qty", "stop", "target", "plan", "product", "hit")}, "kind": (self._lookup(h["symbol"]) or {}).get("kind", "")}
                 for h in held if not only or h["symbol"] == only]
         if not held:
             raise ValueError("You do not hold that" if only else "Nothing held yet")
