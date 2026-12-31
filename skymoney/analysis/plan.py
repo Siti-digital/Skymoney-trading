@@ -357,8 +357,9 @@ def _size(price: float, risk: float, capital: float, cash: float, risk_pct: floa
 
 
 def manage(f: pd.DataFrame, price: float, avg: float, qty: float, stop: float | None, target: float | None, zones: dict,
-           weight_pct: float, max_pct: float) -> dict:
-    """What a position you already hold is asking for, beyond the market signals."""
+           weight_pct: float, max_pct: float, line: float | None = None) -> dict:
+    """What a position you already hold is asking for, beyond the market signals. `line`: its stop
+    counts only at the closing price, and this emergency line at once."""
     unit = zones["atr"]
     trail = float(f["high"].iloc[-22:].max() - 3 * unit)  # chandelier exit
     risk = max(avg - stop, 0.5 * unit) if stop and stop < avg else 2.5 * unit
@@ -369,7 +370,10 @@ def manage(f: pd.DataFrame, price: float, avg: float, qty: float, stop: float | 
     stretched = rsi > 72
     near = any(0 <= z["price"] - price < 0.4 * unit for z in zones["resistance"])
     notes, sell, hold, part = [], 0.0, 0.0, 0.0
-    if stop and price <= stop:
+    if line and line < price <= stop:
+        sell = 0.1
+        notes.append("Below your stop loss, which counts only at the closing price")
+    elif stop and price <= stop:
         sell, part = 0.8, 1.0
         notes.append("Price is at or below your stop loss")
     elif price < trail and gain_r < 0:

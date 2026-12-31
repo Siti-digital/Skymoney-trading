@@ -898,3 +898,54 @@ An account can gain while its trades lose a little, because money comes free soo
 **Verdict: it helps a little and hardly ever costs anything.** With the stop at the target, the gain that was reached is kept. Most same-day trades are sold at once by the next small dip, and a few run on. With room before the target more trades run on, but over half of them end below it, and the gain is not certain. The rule is on, without room. Room can be set in Settings.
 
 **How far to trust it.** Only about 1 trade in 10 reaches its target early, so the effect on all same-day trades is about 0.01%. The result is a little too kind: a dip within one minute, or within one day for longer holds, is not seen. The accounts differ in both directions, because holding on also keeps money from the next trade.
+
+## 23. Unusual stops for small caps (1 January 2027)
+
+**Idea, from the owner.** Small caps swing a lot. They dip below the stop and then run far past the target. Is there a different kind of trailing stop that survives this?
+
+**Method, fixed before testing.** The 250 small caps of the time, the engine's own Buys, the 3 month plan. 28 ways to sell were tried on the same trades: 6,768 from 2008 to 2017 to choose, and 6,095 from 2018 to 2026 to judge. A way goes forward if it beats today's stop trade by trade, and if the account has a higher Sharpe (average of six settings) with a worst fall not more than 5 points deeper. At most three go forward. In the second period it must also win by more than its error, and survive double slippage.
+
+**The owner is right about the dips.** Of the shares sold at the stop:
+
+| | 2008 to 2017 | 2018 to 2026 |
+|---|---|---|
+| Closed above the stop again on the same day | 67% | 62% |
+| Closed above it within 10 days | 83% | 84% |
+| Reached the target in the planned time | 15% | 15% |
+| Reached the target within 6 months | 36% | 35% |
+
+NSE's own daily files show the same as Yahoo's prices, so these dips are not faults in the data.
+
+**Results.** "Same trades" is the gain over today's stop, with its error. The account is return a year / Sharpe / worst fall.
+
+| | Same trades, 2008-17 | Same trades, 2018-26 | Account, 2008-17 | Account, 2018-26 |
+|---|---|---|---|---|
+| Today's fixed stop | | | 22.0% / 1.04 / -47% | 20.7% / 0.84 / -31% |
+| Today's trailing stop | -0.78% ± 0.50 | -0.69% ± 0.46 | 16.1% / 0.68 / -47% | 16.3% / 0.63 / -32% |
+| **Closing stop** (sell next morning after one close below) | +0.59% ± 0.19 | +0.57% ± 0.24 | 25.2% / 1.22 / -46% | 24.4% / 1.03 / -27% |
+| **Closing stop, emergency line at 2 R** | +0.50% ± 0.19 | +0.54% ± 0.24 | 25.4% / 1.24 / -46% | 24.4% / 1.04 / -29% |
+| **Three closes below** | +0.61% ± 0.21 | +0.64% ± 0.33 | 25.6% / 1.27 / -44% | 24.2% / 1.01 / -30% |
+| No stop at all | +0.65% ± 0.25 | +0.71% ± 0.41 | 25.1% / 1.22 / -47% | 25.3% / 1.04 / -31% |
+| Buy it back when it recovers, 10 days | +0.03% ± 0.22 | +0.14% ± 0.22 | 19.2% / 0.85 / -49% | 15.9% / 0.59 / -37% |
+| Only when weaker than other small caps | +0.51% ± 0.24 | +0.59% ± 0.37 | 24.3% / 1.17 / -47% | 23.5% / 0.98 / -31% |
+| Only on a day of heavy trading | +0.49% ± 0.23 | +0.56% ± 0.35 | 24.6% / 1.18 / -46% | 23.3% / 0.97 / -32% |
+| No target, 5 ATR behind the best price | +3.29% ± 1.53 | +2.76% ± 1.79 | 22.7% / 1.06 / -39% | 19.1% / 0.76 / -31% |
+| No target, below the 50-day low | +8.32% ± 3.99 | +7.07% ± 4.87 | 21.4% / 0.93 / -44% | 20.3% / 0.75 / -34% |
+
+**Verdict: the three closing stops passed.** The version with the emergency line is the one to use: it earned about the same and limits a crash. It beat today's stop in 17 of 19 years, and with double slippage (21.8% against 19.5% a year in 2018 to 2026). With the emergency line at 1.5 R or 3 R it also won. Letting shares run without a target earned much more a trade, but those trades hold money far longer, so the account did not gain.
+
+**Tried afterwards, so weaker evidence.** All with the closing stop and the 2 R line.
+
+| | Same trades, 2008-17 | Same trades, 2018-26 | Account, 2018-26 |
+|---|---|---|---|
+| With the hold-on after an early target | +0.85% ± 0.40 | +0.84% ± 0.31 | 24.0% / 1.00 / -29% |
+| Trailing from 1.5 R, 1 R behind, on the close | +0.42% ± 0.19 | +0.40% ± 0.18 | 22.1% / 0.94 / -27% |
+| Trailing from 1 R, 0.5 R behind, on the close | -0.04% ± 0.40 | -0.06% ± 0.32 | 21.2% / 0.90 / -30% |
+
+Trailing itself adds nothing. Judging at the close is what helps.
+
+**Same-day trades.** 3,675 small cap Buys on 47 days, judged at the end of each 15-minute candle: +0.01% ± 0.01. For shorts -0.02% ± 0.02. No use there.
+
+**How far to trust it.** Fewer trades are stopped (23% against 31%), but each stopped one loses more: 12.4% against 11.3% on average. The stop itself does not earn anything here: having none did as well. It is there for the crash that the past did not show. Small cap accounts still fell 27% to 46% at worst. 2018 to 2026 had been used in earlier tests. Large and mid caps were not tested.
+
+**Built** on 1 January 2027 for TEST trades, the automation's TEST trades and Backtest, with the emergency line at 2 R. New small cap trades kept longer than a day start with it. Penny stocks do not, because the tested group was the 250 small caps of the time and not the cheapest shares. The app's own backtest gives the same numbers as this test on the same trades. Real orders keep the usual stop: Zerodha sells at the first touch.

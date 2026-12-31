@@ -122,6 +122,8 @@ A holding is judged Sell when its buy votes fall below 35%, the same rule as in 
 
 - **The day's profit** belongs to a trading day: today from 9:15 am, and until then, on weekends and on holidays that of the last trading day. Shares held overnight count from the previous close, shares bought that day from the buying price, shares sold up to the selling price. TEST includes charges. Zerodha's is before charges, and its result is kept once the day is over, because Zerodha clears the day's trades overnight. Mutual funds add nothing to it, because their price has no day before it in our data.
 - **Reanalyze** answers are kept until 9 am of the next trading day, for each account and share. The page shows a line with **Show results**, and a link in each row. A new answer replaces the older one for the same share.
+- **Size labels:** under each name, from `universe.badges` (large, mid, small by market value, ETF, bond, fund, plus penny and new arrival). They are left out while the lists cannot be read, and the page asks once more after 6 seconds.
+- **Manage** switches the trailing stop and the closing-price stop of one TEST position at once (`api.test_switch`), without Save.
 - **Days without trading:** the page and the bell (once, from 10 am) remind you to reanalyze, which searches the news about each holding again. The bell does this with the automation off too. The result shows headlines, warns about mostly bad news and gives the market's own mood. News is judged by a count of good and bad words.
 
 ## 7. The automation
@@ -147,8 +149,10 @@ A holding is judged Sell when its buy votes fall below 35%, the same rule as in 
 ### Trailing stop loss (TEST and Backtest)
 
 - The rule is one function, `analysis/trailing.py: follow`. Distances are counted in R, the distance from the entry to the first stop. From `trail_start` (1 R of profit) the stop stays `trail_gap` (0.5 R) behind the best price and never moves back. The target and 3:15 pm still count.
-- `trail_day` (on) and `trail_long` (off) set the start value of the order form, the backtest page and the automation's TEST trades. Each trade can be switched in the order form or under Manage in the portfolio.
+- `trail_day` (on) and `trail_long` (off) set the start value of the order form, the backtest page and the automation's TEST trades. Each trade can be switched with a checkbox in the order form or under Manage in the portfolio.
 - `broker/paper.py` keeps `trail`, `first_stop` and `best` with each position. A stop moved by hand follows only later prices. Days on which the app was closed are replayed from daily candles: a day's best price counts from the next day on.
+- **Closing-price stop (`closing_small`, on).** For delivery shares and ETFs, bought and not sold short. A price below the stop during the day does nothing. `paper._judge` compares each closing price once with the stop (from 3:50 pm, or the next morning if the app was off; `judged` keeps the last one). A close below queues a sale for the first price of the next trading day, shown under Waiting orders, where it can be cancelled. The emergency line (`trailing.line`, `closing_line` = 2 R below the entry) sells at once. `paper._missed` replays days on which the app was closed. Without room for an emergency line above zero the stop counts at once.
+- New longer trades in small caps start with it (`universe.swings`, not penny stocks), also those of the automation in TEST and shares converted to longterm. It works together with trailing and with the early target: their stops are then judged at the close too. Backtests: `Rules.close_line`. Real orders do not have it, because a stop order at Zerodha sells at the first touch.
 - **Early target (`ride`, on).** A target reached in the first half of the planned time (`holding.early`: entry to 3:15 pm, or trading days of the holding period) does not sell. `paper._ride` puts the stop at the target, or `ride_room` R before it (0), switches the trailing on and notes the time in `hit`. From then on the stop follows at any profit, the target is no exit, and the portfolio shows a blue "Target hit, holding for more". Without a holding period a delivery share is sold at its target. Backtests: `Rules.ride_gap`.
 - **Convert to longterm.** `paper.convert` turns a same-day TEST buy into a delivery holding before 3:15 pm, charges the difference, drops the plan, and the screen starts Reanalyze to choose a holding period. Not for short sales, and not for real orders.
 - Real orders do not trail, are sold at their target and cannot be converted here. Zerodha's own trailing stop covers delivery but not same-day trades, and its public API documents have no field for it (January 2027).
@@ -168,6 +172,7 @@ Full tables are in `docs/experiments.md` and `README.md`.
 - **Same-day targets** are reached in 13% of trades, because they lie about a whole day's swing away. Nearer ones (26%) were tried and taken back by the owner: they earn no more after costs (tests 19 and 20).
 - **A trailing stop** wins more often and earns no more (test 21). Same-day Buys above zero: 40% to 42%, shorts 42% to 44%. Longer holds: the same trades earn slightly less.
 - **Holding on after an early target** gains a little and hardly ever loses (test 22): +0.1% on same-day trades that got there, about +1% on longer ones. 82% to 87% of same-day ones are sold within 5 minutes.
+- **A stop judged at the closing price** suits small caps held for months (test 23, built for TEST and Backtest): +0.5% a trade over today's stop in both 2008-2017 and 2018-2026, with an emergency line at 2 R. About 2 in 3 stopped small caps close above their stop again the same day. Trailing stops made small caps worse, and it does nothing for same-day trades.
 - **"Hits target first" chances** were right within 1.5 points on average.
 - **The speedometer zones, fair value and analysing more companies** showed no gain.
 
@@ -205,6 +210,7 @@ python tools/build_linux.py
 
 | Date | Change |
 |---|---|
+| 1 Jan 2027 | Closing-price stop with an emergency line for longer small cap TEST trades and Backtest (test 23). Checkboxes for both kinds of stop in the order form, switches under Manage, and size labels in the portfolio. Windows build only |
 | 1 Jan 2027 | Trailing stop loss for TEST trades, the automation's TEST trades and both backtests (test 21). Holding on after an early target (test 22). Convert to longterm. Windows and Linux builds |
 | 31 Dec 2026 | Intraday buys placed by hand are same-day trades (they were delivery, so they stayed open overnight), **Sell by** in the order form, and same-day trades in shares without a late price are closed too. Nearer same-day targets were tried and taken back (tests 19 and 20) |
 | 31 Dec 2026 | Approving a trade opens the share with its numbers in the order form, and ordering it yourself stops the automation from ordering it too. Reanalyze results are kept until 9 am of the next trading day, with a news reminder on days without trading. The day's profit in Portfolio. This file. Windows build only |

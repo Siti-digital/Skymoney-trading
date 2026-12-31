@@ -50,6 +50,7 @@ class Rules:
     trail_gap: float = 0.0  # and stays this far behind the best price. 0: it does not follow
     ride_gap: float = 0.0  # after a target reached early, the stop goes to the target and then stays this far behind. 0: sell at the target
     ride_room: float = 0.0  # how far below the target that stop begins, in the same distances
+    close_line: float = 0.0  # the stop counts only at the close, and the share is sold the next morning. An emergency line this far below the entry still sells at once. 0: every touch counts
 
 
 def first_day(n: int) -> int:
@@ -103,6 +104,9 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
     shut = locks.table(o, h, l, c) if rules.limits else None
     barred = locks.no_buy(shut, rules.after, rules.after_up) if shut else None
     waited = set()  # sales that had to wait for a day on which the share could be sold
+
+    def stopped(x):
+        return "Past the target" if x["hit"] else "Trailing stop" if x["stop"] > x["first"] else "Stop loss"
 
     def close(j, price, day, why):
         nonlocal cash, costs
@@ -171,17 +175,20 @@ def run(p: Panel, conviction: pd.DataFrame, rules: Rules, planner: Planner | Non
                     waited.add((j, x["day"]))
                 elif not x["leave"]:
                     x["leave"] = "Time limit" if t - x["day"] >= x["max_days"] else "Signal turned" if score[t, j] < LEAVE else ""
-            elif l[t, j] <= x["stop"]:
-                close(j, min(x["stop"], o[t, j] if t > x["day"] else x["stop"]) * (1 - slip), t, "Past the target" if x["hit"] else "Trailing stop" if x["stop"] > x["first"] else "Stop loss")
+            elif l[t, j] <= (edge := x["price"] - rules.close_line * (x["price"] - x["first"]) if rules.close_line else x["stop"]):
+                close(j, min(edge, o[t, j] if t > x["day"] else edge) * (1 - slip), t, "Emergency line" if rules.close_line else stopped(x))
             elif h[t, j] >= x["target"] and not x["hit"] and not (rules.ride_gap and trailing.early(t - x["day"], x["max_days"]) and c[t, j] > x["target"]):
                 close(j, max(x["target"], o[t, j] if t > x["day"] else x["target"]) * (1 - slip), t, "Target")
             else:
                 x["mark"], x["best"] = c[t, j], max(x["best"], h[t, j])
+                below = stopped(x) if rules.close_line and c[t, j] < x["stop"] else ""
                 if x["hit"] or h[t, j] >= x["target"]:  # a day that closes below its target was sold there, as before
                     x["hit"], x["stop"] = True, trailing.ride(1, x["price"], x["first"], x["best"], x["stop"], x["target"], rules.ride_gap, rules.ride_room)
                 else:
                     x["stop"] = trailing.follow(1, x["price"], x["first"], x["best"], x["stop"], rules.trail_start, rules.trail_gap)
-                if t - x["day"] >= x["max_days"]:
+                if below:
+                    x["leave"] = below
+                elif t - x["day"] >= x["max_days"]:
                     x["leave"] = "Time limit"
                 elif score[t, j] < LEAVE:
                     x["leave"] = "Signal turned"

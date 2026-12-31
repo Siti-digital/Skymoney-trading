@@ -23,11 +23,17 @@ from .costs import charges
 
 INTRADAY_LEVERAGE = 1.0  # no borrowed money in TEST
 FRESH = "Waiting for a fresh price"
+CLOSED = "Closed below"  # how the note of a sale begins that a closing price decided
+NEXT = "Waiting: it is sold at the first price of the next trading day"
+SETTLED = clock.time(15, 50)  # by now also the delayed prices have shown the last trade of the day
 SHUT = {"SELL": "Waiting: it is locked at its lower daily limit and hardly anybody buys", "BUY": "Waiting: it is locked at its upper daily limit and hardly anybody sells"}
 
 
 class OrderError(ValueError):
     pass
+
+
+FAR = "This stop loss is too far away to wait for the closing price, because an emergency line would not fit below it"
 
 
 def account() -> dict:
@@ -58,10 +64,10 @@ def positions() -> list[dict]:
 
 
 def place(item: dict, side: str, qty: float, kind: str, limit: float | None, product: str, stop: float | None, target: float | None,
-          plan: dict | None = None, short: bool = False, trail: bool = False) -> dict:
+          plan: dict | None = None, short: bool = False, trail: bool = False, closing: bool = False) -> dict:
     """Queue an order. `item` comes from our own universe, not from the screen.
     `plan` is the holding period behind it. `short` sells what you do not own.
-    `trail` lets the stop loss follow the best price."""
+    `trail` lets the stop loss follow the best price. `closing` lets it count only at the closing price."""
     symbol, asset = item["symbol"], item["kind"]
     if side not in ("BUY", "SELL") or kind not in ("MARKET", "LIMIT") or product not in ("CNC", "MIS"):
         raise OrderError("Unsupported order type")
@@ -97,6 +103,9 @@ def place(item: dict, side: str, qty: float, kind: str, limit: float | None, pro
                 raise OrderError("Stop loss must be below the buy price")
             if target is not None and target <= price:
                 raise OrderError("Target must be above the buy price")
+            closing = bool(closing and stop and product == "CNC" and asset in ("equity", "etf"))
+            if closing and trailing.line(price, stop, config.get("closing_line")) is None:
+                raise OrderError(FAR)
         if short:
             if held:
                 raise OrderError("You already hold this. Close that position first")
@@ -115,6 +124,8 @@ def place(item: dict, side: str, qty: float, kind: str, limit: float | None, pro
             product, blocked, short = held["product"], 0.0, True
         elif side == "SELL":
             waiting = db.one("SELECT COALESCE(SUM(qty),0) AS q FROM orders WHERE symbol=? AND side='SELL' AND status='PENDING'", (symbol,))["q"]
+            if held and waiting and qty > held["qty"] - waiting + 1e-9:
+                raise OrderError("A sale of this is already waiting. To change it, cancel it under Waiting orders first")
             if not held or qty > held["qty"] - waiting + 1e-9:
                 raise OrderError("You do not hold that many. To sell first and buy back today, choose Short sale")
             product, blocked = held["product"], 0.0
@@ -129,10 +140,10 @@ def place(item: dict, side: str, qty: float, kind: str, limit: float | None, pro
             blocked = value * (1.02 if kind == "MARKET" and asset != "mf" else 1) + charges(asset, "BUY", product, value)
             if blocked > available():
                 raise OrderError("Not enough TEST cash for this order")
-        cur = c.execute("INSERT INTO orders(symbol,name,kind,side,qty,type,price,product,stop,target,status,note,placed,blocked,plan,short,trail) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?,?,?,?)",
+        cur = c.execute("INSERT INTO orders(symbol,name,kind,side,qty,type,price,product,stop,target,status,note,placed,blocked,plan,short,trail,closing) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?,?,?,?,?)",
                         (symbol, item["name"], asset, side, qty, kind, limit, product, stop, target, FRESH, time.time(), blocked,
-                         json.dumps(plan) if plan and not cover else None, int(short), int(bool(trail and stop and not cover and (short or side == "BUY")))))
+                         json.dumps(plan) if plan and not cover else None, int(short), int(bool(trail and stop and not cover and (short or side == "BUY"))), int(bool(closing and side == "BUY" and not cover))))
         order_id = cur.lastrowid
     return {"id": order_id, "status": "PENDING"}
 
@@ -145,9 +156,9 @@ def cancel(order_id: int) -> None:
             raise OrderError("That order is no longer pending")
 
 
-def set_exits(symbol: str, stop: float | None, target: float | None, plan: dict | None = None, price: float | None = None, trail: bool | None = None) -> None:
+def set_exits(symbol: str, stop: float | None, target: float | None, plan: dict | None = None, price: float | None = None, trail: bool | None = None, closing: bool | None = None) -> None:
     """Move the stop and target of a position, and restart its holding period when `plan` is given.
-    `trail` switches the trailing stop. A stop you move yourself follows only the prices after that."""
+    `trail` switches the trailing stop, and `closing` the stop that counts at the closing price. A stop you move yourself follows only the prices after that."""
     for level in (stop, target):
         if level is not None and (not math.isfinite(level) or level <= 0):
             raise OrderError("Not a valid price")
@@ -169,11 +180,29 @@ def set_exits(symbol: str, stop: float | None, target: float | None, plan: dict 
         if trail and not (stop and first):
             raise OrderError("A trailing stop needs a stop loss first" if not stop else "A trailing stop needs a stop loss on the losing side of your entry price to start from")
         on = bool(stop and first) and bool(held["trail"] if trail is None else trail)
+        waits = bool(held["closing"] if closing is None else closing) and bool(stop) and held["product"] == "CNC" and not short and held["kind"] in ("equity", "etf")
+        if closing and not waits:
+            raise OrderError("Only shares and ETFs that you keep longer, with a stop loss, can wait for the closing price")
+        if waits and trailing.line(held["avg"], first, config.get("closing_line")) is None:
+            if closing:
+                raise OrderError(FAR if first else "This needs a stop loss below your entry price to start from")
+            waits = False
+        if moved or not waits:  # a sale decided by the old stop is off
+            c.execute("UPDATE orders SET status='CANCELLED', note='You changed the stop loss', done=? WHERE symbol=? AND side='SELL' AND status='PENDING' AND note LIKE ?", (time.time(), symbol, f"{CLOSED}%"))
+        judged = clock.now().timestamp() if waits and not held["closing"] else held["judged"]  # closes before the switch do not count
         best = None if moved or on and not held["trail"] else held["best"]
-        c.execute("UPDATE positions SET stop=?, target=?, trail=?, first_stop=?, best=?, hit=? WHERE symbol=?", (stop, target, int(on), first, best, held["hit"] if rides else None, symbol))
+        c.execute("UPDATE positions SET stop=?, target=?, trail=?, first_stop=?, best=?, hit=?, closing=?, judged=? WHERE symbol=?", (stop, target, int(on), first, best, held["hit"] if rides else None, int(waits), judged, symbol))
         if plan:
             before = json.loads(held["plan"]) if held["plan"] else {}
             c.execute("UPDATE positions SET plan=? WHERE symbol=?", (json.dumps({**plan, "advised": plan.get("advised") or before.get("advised"), "start": time.time()}), symbol))
+
+
+def switch(symbol: str, what: str, on: bool) -> None:
+    """Turn the trailing stop or the closing-price stop of one position on or off, and leave the rest."""
+    held = db.one("SELECT * FROM positions WHERE symbol=?", (symbol,))
+    if not held:
+        raise OrderError("You do not hold that")
+    set_exits(symbol, held["stop"], held["target"], **{what: on})
 
 
 def _fill(order: dict, price: float, at: float) -> None:
@@ -212,11 +241,11 @@ def _fill(order: dict, price: float, at: float) -> None:
             if held:
                 total = held["qty"] + qty
                 new = json.dumps({**json.loads(order["plan"]), "start": at}) if order["plan"] else None  # the clock restarts with the newer plan
-                c.execute("UPDATE positions SET qty=?, avg=?, stop=COALESCE(?,stop), target=COALESCE(?,target), fees=fees+?, plan=COALESCE(?,plan), trail=CASE WHEN ? IS NULL THEN trail ELSE ? END, first_stop=COALESCE(?,first_stop), best=?, hit=CASE WHEN ? IS NULL THEN hit END WHERE symbol=?",
-                          (total, (held["qty"] * held["avg"] + value) / total, order["stop"], order["target"], fee, new, order["stop"], order["trail"], order["stop"], price, order["target"], symbol))
+                c.execute("UPDATE positions SET qty=?, avg=?, stop=COALESCE(?,stop), target=COALESCE(?,target), fees=fees+?, plan=COALESCE(?,plan), trail=CASE WHEN ? IS NULL THEN trail ELSE ? END, first_stop=COALESCE(?,first_stop), best=?, hit=CASE WHEN ? IS NULL THEN hit END, closing=CASE WHEN ? IS NULL THEN closing ELSE ? END WHERE symbol=?",
+                          (total, (held["qty"] * held["avg"] + value) / total, order["stop"], order["target"], fee, new, order["stop"], order["trail"], order["stop"], price, order["target"], order["stop"], order["closing"], symbol))
             else:
-                c.execute("INSERT INTO positions(symbol,name,kind,product,qty,avg,stop,target,opened,checked,fees,plan,trail,first_stop,best) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                          (symbol, order["name"], asset, product, qty, price, order["stop"], order["target"], at, at, fee, order["plan"], order["trail"], order["stop"], price))
+                c.execute("INSERT INTO positions(symbol,name,kind,product,qty,avg,stop,target,opened,checked,fees,plan,trail,first_stop,best,closing) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (symbol, order["name"], asset, product, qty, price, order["stop"], order["target"], at, at, fee, order["plan"], order["trail"], order["stop"], price, order["closing"]))
         else:
             if not held or held["qty"] < 0 or qty > held["qty"] + 1e-9:
                 c.execute("UPDATE orders SET status='REJECTED', note='Position already closed', done=? WHERE id=?", (at, order["id"]))
@@ -244,7 +273,8 @@ def _hold_back(order: dict) -> None:
     text = SHUT[order["side"]]
     if text not in order["note"]:
         with db.tx() as c:
-            c.execute("UPDATE orders SET note=? WHERE id=? AND status='PENDING'", (text if order["note"].startswith("Waiting") else f"{order['note']}. {text}", order["id"]))
+            why = order["note"].split(". Waiting")[0]
+            c.execute("UPDATE orders SET note=? WHERE id=? AND status='PENDING'", (text if why.startswith("Waiting") else f"{why}. {text}", order["id"]))
 
 
 def _exit(pos: dict, price: float, why: str, at: float, shut: bool = False) -> None:
@@ -308,8 +338,10 @@ def step(lookup) -> int:
         if db.one("SELECT 1 AS x FROM orders WHERE symbol=? AND side=? AND status='PENDING' AND note LIKE '%. Waiting: %'", (pos["symbol"], "BUY" if way < 0 else "SELL")):
             continue  # its sale is already waiting for the share to trade freely
         shut = locks.stuck(q, "BUY" if way < 0 else "SELL", watch.band(pos["symbol"]))
-        if pos["stop"] and way * q.price <= way * pos["stop"]:
-            _exit(pos, price, _stopped(pos), q.ts, shut)
+        line = emergency(pos)
+        edge = line or pos["stop"]
+        if edge and way * q.price <= way * edge:
+            _exit(pos, price, "Emergency line hit" if line else _stopped(pos), q.ts, shut)
             events += 1
         elif pos["target"] and not pos["hit"] and way * q.price >= way * pos["target"]:
             if _rides(pos, q.ts):
@@ -322,7 +354,57 @@ def step(lookup) -> int:
             events += 1
         else:
             _checked(pos, q.ts, q.price)
+    for pos in positions():
+        if pos["closing"] and (q := live.get(pos["symbol"])):
+            events += _judge(pos, q)
     return events
+
+
+def emergency(pos: dict) -> float | None:
+    """The price at which a position with a closing-price stop is still sold at once."""
+    return trailing.line(pos["avg"], pos["first_stop"], config.get("closing_line")) if pos["closing"] and pos["product"] == "CNC" and pos["qty"] > 0 and pos["stop"] else None
+
+
+def _moment(day, hour: int, minute: int) -> float:
+    return datetime.combine(day, clock.time(hour, minute), clock.IST).timestamp()
+
+
+def _judge(pos: dict, q) -> int:
+    """Compare the newest closing price that was not looked at yet with the stop loss. A close
+    below it does not sell now: the order waits for the first price of the next trading day."""
+    if emergency(pos) is None:
+        return 0
+    now, day, last = clock.now(), clock.day_of(q.ts), pos["judged"]
+    if now.date() > day or now.time() >= SETTLED:
+        close, at = q.price, _moment(day, 15, 30)
+        if pos["opened"] >= at or q.got and q.got < at:  # bought later, or an old price because the feed is down
+            return 0
+    else:  # the app was not looking at the last close: the exchange still tells it
+        close, at = q.prev_close, _moment(day, 0, 0)
+        if not close or pos["opened"] >= at or holding.sessions_since(last or pos["opened"], q.ts) < (2 if last else 1):
+            return 0
+    if last and last >= at:
+        return 0
+    with db.tx() as c:
+        c.execute("UPDATE positions SET judged=? WHERE symbol=?", (at, pos["symbol"]))
+    if not close < pos["stop"]:
+        return 0
+    _sell_next(pos, _below(pos), at - 1)  # a close of an earlier day is sold at the next price
+    return 1
+
+
+def _below(pos: dict) -> str:
+    moved = pos["trail"] and pos["first_stop"] and pos["stop"] > pos["first_stop"]
+    return f"{CLOSED} {'its stop, after its target was hit early' if pos['hit'] else 'its trailing stop' if moved else 'its stop loss'}"
+
+
+def _sell_next(pos: dict, why: str, judged: float) -> None:
+    """Queue the sale of a position for the first price after the day of `judged`."""
+    with db.tx() as c:
+        c.execute("UPDATE orders SET status='CANCELLED', note='Replaced by automatic exit', done=? WHERE symbol=? AND side='SELL' AND status='PENDING'", (time.time(), pos["symbol"]))
+        # The closing session of the same day must not fill it: in real life such an order goes out the next morning
+        c.execute("INSERT INTO orders(symbol,name,kind,side,qty,type,product,status,note,placed) VALUES(?,?,?,'SELL',?,'MARKET',?,'PENDING',?,?)",
+                  (pos["symbol"], pos["name"], pos["kind"], pos["qty"], pos["product"], f"{why}. {NEXT}", max(time.time(), _moment(clock.day_of(judged), 16, 30))))
 
 
 def _follow(pos: dict, price: float) -> dict:
@@ -356,9 +438,10 @@ def _save(new: dict, pos: dict, at: float) -> None:
                   (at, new["best"], new["stop"], new["trail"], new["hit"], pos["symbol"], pos["stop"], pos["target"], pos["trail"]))
 
 
-def convert(symbol: str) -> None:
+def convert(symbol: str, closing: bool = False) -> None:
     """Turn shares bought for the same day into a delivery holding, as brokers do. Delivery costs
-    more, so the difference is paid now. Its holding period is chosen afterwards."""
+    more, so the difference is paid now. Its holding period is chosen afterwards. `closing`: from now
+    on its stop loss counts at the closing price, if it has one that allows it."""
     with db.tx() as c:
         held = db.one("SELECT * FROM positions WHERE symbol=?", (symbol,))
         if not held or held["product"] != "MIS":
@@ -377,6 +460,8 @@ def convert(symbol: str) -> None:
         c.execute("UPDATE account SET cash=cash-? WHERE id=1", (more,))
         c.execute("UPDATE positions SET product='CNC', fees=fees+?, plan=NULL WHERE symbol=?", (more, symbol))
         c.execute("UPDATE orders SET product='CNC' WHERE symbol=? AND status='PENDING'", (symbol,))
+        if closing and held["stop"] and trailing.line(held["avg"], held["first_stop"], config.get("closing_line")):
+            c.execute("UPDATE positions SET closing=1 WHERE symbol=?", (symbol,))
 
 
 def _stopped(pos: dict) -> str:
@@ -430,6 +515,9 @@ def catch_up() -> int:
                       max(at, pos["opened"]))
                 events += 1
             continue
+        if emergency(pos):
+            events += _missed(pos, f, shut, slip)
+            continue
         # The day last checked is skipped: we cannot tell which part of its range came after.
         for day, bar in f[f.index.date > seen.date()].iterrows():
             at = datetime(day.year, day.month, day.day, 15, 30, tzinfo=clock.IST).timestamp()
@@ -456,13 +544,52 @@ def catch_up() -> int:
     return events
 
 
+def _missed(pos: dict, f: pd.DataFrame, shut: pd.Series, slip: float) -> int:
+    """catch_up for a stop that counts at the closing price. Returns 1 if it was closed."""
+    seen, line, leave, at = clock.day_of(pos["checked"]), emergency(pos), "", None
+    for day, bar in f[f.index.date >= seen].iterrows():
+        when = _moment(day.date(), 15, 30)
+        if when > clock.now().timestamp():
+            break
+        if leave:
+            if shut[day]:
+                continue
+            _exit(pos, bar["open"] * (1 - slip), f"{leave} while the app was closed", _moment(day.date(), 9, 15))
+            return 1
+        stop, judge = pos["stop"], pos["opened"] < when and not (pos["judged"] and pos["judged"] >= when)
+        if day.date() > seen:  # of the day last checked only the close is certain to have come after
+            if bar["low"] <= line:
+                if shut[day]:
+                    leave, at = "Emergency line hit", when
+                    continue
+                _exit(pos, min(line, bar["open"]) * (1 - slip), "Emergency line hit while the app was closed", when)
+                return 1
+            if pos["target"] and not pos["hit"] and bar["high"] >= pos["target"]:
+                if not (bar["close"] > pos["target"] and _rides(pos, when)):
+                    _exit(pos, max(pos["target"], bar["open"]) * (1 - slip), "Target hit while the app was closed", when)
+                    return 1
+                pos = _ride(pos, float(bar["high"]), when)
+            else:
+                pos = _follow(pos, float(bar["high"]))
+            pos = {**pos, "checked": when}
+        if judge:
+            pos = {**pos, "judged": when}
+            if bar["close"] < stop:
+                leave, at = _below({**pos, "stop": stop}), when
+    with db.tx() as c:
+        c.execute("UPDATE positions SET checked=?, best=?, stop=?, trail=?, hit=?, judged=? WHERE symbol=?", (pos["checked"], pos["best"], pos["stop"], pos["trail"], pos["hit"], pos["judged"], pos["symbol"]))
+    if leave:
+        _sell_next(pos, leave, at)
+    return 0
+
+
 def _late(pos: dict, why: str, later: pd.DataFrame, shut: pd.Series, slip: float, since: float | None = None) -> int:
     """Close a position at the first price of the first day on which it was free to trade. While
     there is none, the order waits. Returns how many were closed."""
     way = -1 if pos["qty"] < 0 else 1
     for day, bar in later.iterrows():
         if not shut[day]:
-            _exit(pos, bar["open"] * (1 - way * slip), f"{why}. It was locked, so it was closed on the next free day", datetime(day.year, day.month, day.day, 9, 15, tzinfo=clock.IST).timestamp())
+            _exit(pos, bar["open"] * (1 - way * slip), why if why.startswith(CLOSED) else f"{why}. It was locked, so it was closed on the next free day", datetime(day.year, day.month, day.day, 9, 15, tzinfo=clock.IST).timestamp())
             return 1
     if since is not None:
         _exit(pos, 0.0, why, since, True)
@@ -480,7 +607,7 @@ def summary(lookup) -> dict:
         worth = price * p["qty"]
         value += worth
         out.append({**p, "price": price, "value": worth, "pnl": worth - p["qty"] * p["avg"] - p["fees"],
-                    "pnl_pct": (-1 if p["qty"] < 0 else 1) * 100 * (price / p["avg"] - 1), "plan": holding.describe(p["plan"], p["opened"]),
+                    "pnl_pct": (-1 if p["qty"] < 0 else 1) * 100 * (price / p["avg"] - 1), "plan": holding.describe(p["plan"], p["opened"]), "line": emergency(p),
                     "trail_from": p["avg"] + config.get("trail_start") * (p["avg"] - p["first_stop"]) if p["trail"] and p["first_stop"] else None,
                     "day_pct": 100 * (price / q.prev_close - 1) if q and q.prev_close else None})
     total = acct["cash"] + value

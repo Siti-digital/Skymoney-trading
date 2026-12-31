@@ -29,6 +29,9 @@ SPEC: dict[str, tuple] = {
     # A target reached in the first half of the planned time (diary, test 22): the stop goes to the target and the trade is held on
     "ride": (True,),
     "ride_room": (0.0, 0.0, 1.0),  # how far before the target that stop begins, in the same distances
+    # A stop loss that counts only at the closing price (diary, test 23), for small caps held longer
+    "closing_small": (True,),  # new small cap trades start with it
+    "closing_line": (2.0, 1.25, 5.0),  # the emergency line that still sells at once, in the same distances
     "mood": ("long", ("long", "intraday")),  # which candles the strategies read: daily, or 15 minutes for the next day
     # The usual hold for strong and average companies, by section (diary, test 5). "best" picks for each share
     "hold_large": ("6M", ("best", "3M", "6M", "9M", "1Y")),

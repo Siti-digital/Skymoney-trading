@@ -27,9 +27,9 @@ import time
 from datetime import date, timedelta
 
 from .. import bot, clock, config, db, holding
-from ..analysis import locks, plan
+from ..analysis import locks, plan, trailing
 from ..broker import guard, kite, paper
-from ..data import feeds, indices, watch
+from ..data import feeds, indices, universe, watch
 from ..microstructure import features, recorder
 from ..money import rupees
 from . import accounts, market_days, proposals, store
@@ -239,7 +239,8 @@ def _send_test(p: dict, item: dict, limit: float, q, tell) -> bool:
         return False
     try:
         out = paper.place(item, p["side"], b["qty"], "LIMIT", limit, b.get("product", "CNC"), b["stop"], b["target"], _why(b), short=bool(b.get("short")),
-                          trail=config.get("trail_day" if b.get("product") == "MIS" else "trail_long"))
+                          trail=config.get("trail_day" if b.get("product") == "MIS" else "trail_long"),
+                          closing=p["side"] == "BUY" and b.get("product") != "MIS" and trailing.line(limit, b["stop"], config.get("closing_line")) is not None and universe.swings(p["symbol"]))
     except paper.OrderError as exc:
         store.mark(p["id"], "failed", str(exc))
         tell(f"TEST: {p['symbol']} was not sent", str(exc), "bad")

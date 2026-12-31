@@ -54,8 +54,9 @@ CREATE TABLE IF NOT EXISTS bell(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NO
 """
 
 # Columns added after the first release. Older files get them on opening, empty.
-ADDED = {"positions": {"plan": "TEXT", "trail": "INTEGER NOT NULL DEFAULT 0", "first_stop": "REAL", "best": "REAL", "hit": "REAL"},  # a trailing stop: on or off, the stop it began with, the best price since. `hit`: when it reached its target early and was held on
-         "orders": {"plan": "TEXT", "short": "INTEGER NOT NULL DEFAULT 0", "trail": "INTEGER NOT NULL DEFAULT 0"},
+ADDED = {"positions": {"plan": "TEXT", "trail": "INTEGER NOT NULL DEFAULT 0", "first_stop": "REAL", "best": "REAL", "hit": "REAL",
+                       "closing": "INTEGER NOT NULL DEFAULT 0", "judged": "REAL"},  # a trailing stop: on or off, the stop it began with, the best price since. `hit`: when it reached its target early and was held on
+         "orders": {"plan": "TEXT", "short": "INTEGER NOT NULL DEFAULT 0", "trail": "INTEGER NOT NULL DEFAULT 0", "closing": "INTEGER NOT NULL DEFAULT 0"},  # `closing`: the stop counts only at the closing price. `judged`: the last close it was compared with
          # The mood a promise or signal was made in, as a range of analysis/ranges.py. `kept` is what the bot said in the other mood
          "promises": {"view": "TEXT NOT NULL DEFAULT '6M'"}, "bot_watch": {"view": "TEXT NOT NULL DEFAULT '6M'", "kept": "TEXT"}, "bot_log": {"view": "TEXT NOT NULL DEFAULT '6M'", "gain": "REAL", "short": "INTEGER NOT NULL DEFAULT 0"}}
 

@@ -255,6 +255,36 @@ def members(segment: str) -> list[dict]:
     return out[first:last]
 
 
+_badges: list = [None, {}]
+
+
+def badges() -> dict[str, dict]:
+    """{symbol: {size, also}} for everything on NSE. `size` is its section by size or kind, and
+    `also` says if it is a penny stock or a new arrival as well."""
+    key = (latest_bhav()["day"], config.get("penny_price"), config.get("new_listing_days"), db.refresh_from)
+    if _badges[0] != key:
+        out = {r["symbol"]: {"size": s, "also": []} for s in ("bond", "etf", *SIZE) for r in members(s)}
+        for s in ("penny", "new"):
+            for r in members(s):
+                if r["symbol"] in out:
+                    out[r["symbol"]]["also"].append(s)
+        _badges[:] = [key, out]
+    return _badges[1]
+
+
+def swings(symbol: str) -> bool:
+    """Whether a new longer trade in this share starts with a stop that counts at the closing
+    price. That was tested on small caps, and not on penny stocks."""
+    if not config.get("closing_small"):
+        return False
+    try:
+        found = badges().get(symbol)
+    except Exception as exc:  # without the lists the stop counts at once, as everywhere else
+        log.warning("Size of a share: %s", type(exc).__name__)
+        return False
+    return bool(found) and found["size"] == "small" and "penny" not in found["also"]
+
+
 def risky(symbol: str, price: float) -> str:
     """Whether a share is a penny stock or a new arrival, in whatever section it was found, or "".
     Making those two sections smaller in Settings does not get round it, and a share whose age

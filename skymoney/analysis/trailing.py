@@ -17,6 +17,14 @@ def follow(way: int, entry: float, first: float | None, best: float | None, stop
     return way * max(way * stop, way * best - gap * risk)
 
 
+def line(entry: float, first: float | None, far: float) -> float | None:
+    """The emergency line of a stop loss that counts only at the closing price: `far` R below the
+    entry, and it sells at once. None if there is no such line, and then the stop counts at once."""
+    risk = entry - first if first else 0.0
+    price = entry - far * risk
+    return round(price, 2) if risk > 0 and price > 0 else None
+
+
 EARLY = 0.5  # a target counts as reached early in the first half of the planned time
 
 

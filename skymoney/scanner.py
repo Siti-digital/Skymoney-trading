@@ -502,7 +502,7 @@ def _row(s: Scan, item: dict, quotes, navs, own) -> dict:
            "plan": made, "period": period, "exact": plans.get(period), "short": short, "trend": path, "lock": lock, "same_day": seen["same_day"], "news": mood, "moves": s.moves if short else None, "warnings": warnings, "premium": None if premium is None else round(premium, 2), "owned": bool(own), "bars": len(f),
            "view": s.view, "listed": item.get("listed", ""), "spark": [round(float(x), 2) for x in f["close"].iloc[-60:]]}
     if own:
-        advice = plan.manage(f, price, own["avg"], own["qty"], own.get("stop"), None if own.get("hit") else own.get("target"), zones, own.get("weight", 0), config.get("max_position_pct"))
+        advice = plan.manage(f, price, own["avg"], own["qty"], own.get("stop"), None if own.get("hit") else own.get("target"), zones, own.get("weight", 0), config.get("max_position_pct"), own.get("line"))
         shift = mood["shift"] / 100
         row["buy"], row["hold"], row["sell"] = ensemble.three_way(max(0, bull + shift), max(0, bear - shift), hold, advice["extra_sell"], advice["extra_hold"])
         if row["sell"] > max(row["buy"], row["hold"]):
@@ -842,7 +842,7 @@ def _review(s: Scan, h: dict, quotes) -> dict:
     symbol, item = h["symbol"], s.items[h["symbol"]]
     f = s.panel.frame(symbol)
     price, _ = _live_price(item, quotes, f)
-    out = {"symbol": symbol, "name": item["name"], "price": round(price, 2), "avg": h["avg"], "stop": h["stop"], "target": h["target"], "plan": h["plan"], "qty": h["qty"], "hit": h.get("hit")}
+    out = {"symbol": symbol, "name": item["name"], "price": round(price, 2), "avg": h["avg"], "stop": h["stop"], "target": h["target"], "plan": h["plan"], "qty": h["qty"], "hit": h.get("hit"), "line": h.get("line")}
     if h["qty"] < 0 or h.get("product") == "MIS":
         return out | {"verdict": "", "why": "Same-day trade: it closes by 3:15 pm, so there is no longer period to check"}
     health = s.health.get(symbol) or {"verdict": "Fund"}
@@ -855,7 +855,9 @@ def _review(s: Scan, h: dict, quotes) -> dict:
     plans = plan.make_all(f, symbol, price, edge, cost, paths=futures, keys=list(plan.PERIODS))
     rides = bool(h.get("hit"))  # it passed its target early and is held on, so the target is no exit any more
     now = plan.check(f, symbol, price, h["stop"], None if rides else h["target"], left, edge, futures) if left else None
-    hit = "stop loss" if h["stop"] and price <= h["stop"] else "target" if h["target"] and price >= h["target"] and not rides else ""
+    line = h.get("line")  # its stop counts only at the closing price, and only this line at once
+    dips = bool(line and line < price <= h["stop"])
+    hit = "emergency line" if line and price <= line else "stop loss" if h["stop"] and price <= h["stop"] and not dips else "target" if h["target"] and price >= h["target"] and not rides else ""
     # Selling costs the same today or later, so waiting pays once the result before costs is above zero.
     pays = {k: p for k, p in plans.items() if p["ev_pct"] + 100 * cost > 0}
     best = pays.get(plan.best_period(pays, style, usual_hold(s.segment, style))) or max((p for k, p in pays.items() if k != "5Y"), key=lambda p: p["pace"], default=None)
@@ -863,8 +865,10 @@ def _review(s: Scan, h: dict, quotes) -> dict:
         verdict, why = "sell", f"The price is already past your {hit}, so the exit is due now"
     elif buy < 100 * backtest.LEAVE:  # the same exit as in the backtest and the live bot
         verdict, why = "sell", f"Buy votes{'' if s.view == ranges.LONG else f' on {r.candle}'} fell to {buy}%, below the {100 * backtest.LEAVE:.0f}% needed to keep it"
+    elif dips:
+        verdict, why = "keep", f"The price is below your stop loss of {h['stop']:,.2f}, but only the closing price counts. If it closes there, it is sold the next trading day"
     elif rides:
-        verdict, why = "keep", f"It passed its target of {h['target']:,.2f} early and is held on for more. It is sold if it falls to {h['stop']:,.2f}"
+        verdict, why = "keep", f"It passed its target of {h['target']:,.2f} early and is held on for more. It is sold if it {'closes below' if line else 'falls to'} {h['stop']:,.2f}"
     elif now and now["ev_pct"] > 0:
         verdict, why = "keep", f"Waiting the planned {left} more trading day{'s' if left != 1 else ''} still pays a little on average" + (f". For a fresh purchase today the engine would choose {best['label']}" if best and best["style"] != h["plan"]["period"] else "")
     elif best:

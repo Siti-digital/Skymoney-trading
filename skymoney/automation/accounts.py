@@ -25,7 +25,7 @@ def read(mode: str, lookup) -> dict:
 
 def _test(lookup) -> dict:
     a, tags = paper.summary(lookup), sectors()
-    held = [{**{k: p[k] for k in ("symbol", "name", "kind", "product", "qty", "avg", "stop", "target", "plan", "price", "hit")}, "sellable": p["qty"], "sector": tags.get(p["symbol"], "")}
+    held = [{**{k: p[k] for k in ("symbol", "name", "kind", "product", "qty", "avg", "stop", "target", "plan", "price", "hit", "line")}, "sellable": p["qty"], "sector": tags.get(p["symbol"], "")}
             for p in a["positions"] if p["qty"] > 0 and p["product"] == "CNC"]
     waiting = [r["symbol"] for r in db.rows("SELECT DISTINCT symbol FROM orders WHERE status='PENDING'")]
     return {"cash": a["available"], "total": a["total"], "held": held, "waiting": waiting, "day": [p["symbol"] for p in a["positions"] if p["product"] == "MIS"]}
