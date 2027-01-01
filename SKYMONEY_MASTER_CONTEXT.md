@@ -210,7 +210,7 @@ python tools/build_linux.py
 
 | Date | Change |
 |---|---|
-| 1 Jan 2027 | Closing-price stop with an emergency line for longer small cap TEST trades and Backtest (test 23). Checkboxes for both kinds of stop in the order form, switches under Manage, and size labels in the portfolio. Windows build only |
+| 1 Jan 2027 | Closing-price stop with an emergency line for longer small cap TEST trades and Backtest (test 23). Checkboxes for both kinds of stop in the order form, switches under Manage, and size labels in the portfolio. Windows and Linux builds |
 | 1 Jan 2027 | Trailing stop loss for TEST trades, the automation's TEST trades and both backtests (test 21). Holding on after an early target (test 22). Convert to longterm. Windows and Linux builds |
 | 31 Dec 2026 | Intraday buys placed by hand are same-day trades (they were delivery, so they stayed open overnight), **Sell by** in the order form, and same-day trades in shares without a late price are closed too. Nearer same-day targets were tried and taken back (tests 19 and 20) |
 | 31 Dec 2026 | Approving a trade opens the share with its numbers in the order form, and ordering it yourself stops the automation from ordering it too. Reanalyze results are kept until 9 am of the next trading day, with a news reminder on days without trading. The day's profit in Portfolio. This file. Windows build only |
