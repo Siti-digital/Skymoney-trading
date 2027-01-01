@@ -13,14 +13,15 @@ ROOT = Path(__file__).resolve().parent.parent
 TEXT = {".py", ".js", ".css", ".html", ".lock"}
 
 
-def payload() -> bytes:
+def payload(instead: dict[str, bytes] | None = None) -> bytes:
+    """`instead`: other contents for some of the files, by their name in the package."""
     files = [p for p in sorted((ROOT / "skymoney").rglob("*")) if p.is_file() and "__pycache__" not in p.parts]
     names = [(p, p.relative_to(ROOT).as_posix()) for p in files]
     names += [(ROOT / "packaging" / "requirements.lock", "requirements.lock"), (ROOT / "packaging" / "skymoney.png", "skymoney.png")]
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as tar:
         for path, name in names:
-            data = path.read_bytes()
+            data = (instead or {}).get(name) or path.read_bytes()
             if path.suffix in TEXT:  # anything else must stay as it is, byte for byte
                 data = data.replace(b"\r\n", b"\n")
             info = tarfile.TarInfo(name)

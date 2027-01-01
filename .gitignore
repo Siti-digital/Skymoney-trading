@@ -5,6 +5,7 @@ build/
 dist/*
 !dist/Skymoney.exe
 !dist/Skymoney-linux.sh
+!dist/Skymoney-server.sh
 .venv/
 .pytest_cache/
 .ruff_cache/

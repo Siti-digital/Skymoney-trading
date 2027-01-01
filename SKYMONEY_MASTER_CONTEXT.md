@@ -42,7 +42,7 @@ Ideas the owner has turned down, not to be proposed again: a limit on total risk
 
 ## 3. How it is built
 
-Python 3.12, a `pywebview` window and plain JavaScript (no framework). Data is one SQLite file in `~/.skymoney` (or `SKYMONEY_HOME`). The page is handed to the window as text, so there is no web server.
+Python 3.12, a `pywebview` window and plain JavaScript (no framework). Data is one SQLite file in `~/.skymoney` (or `SKYMONEY_HOME`). The page is handed to the window as text, so the desktop app has no web server. The `webserver` branch adds one, see section 3a.
 
 ```
 Screen (ui/*.js)  ->  api.py  ->  scanner / automation / broker / data
@@ -86,6 +86,25 @@ Screen (ui/*.js)  ->  api.py  ->  scanner / automation / broker / data
 ### Database tables
 
 `account`, `positions`, `orders`, `equity` (TEST account), `mom_*` (Momentum), `bot_*` (Live bot), `promises` (Scorecard), `live_plans`, `live_log`, `protect` (real orders and their stop losses), `book_*` (order book), `auto_runs`, `auto_plans`, `auto_log`, `bell` (automation; the log cannot be changed or deleted), `cache`, `hist` (downloaded data). Small kept answers sit in `cache`, for example `review:test`, `review:power` and `day_pnl`.
+
+## 3a. The server edition (branch `webserver` only)
+
+For an Ubuntu computer that is always on, opened from anywhere through Tailscale. It has its own TEST account and never shares anything with the desktop app. Guide for the owner: `docs/SERVER.md`.
+
+| File | What it does |
+|---|---|
+| `skymoney/edition.py` | `TEST_ONLY = True` on this branch. `guard` refuses POWER, `kite` and `net` refuse Zerodha and the AI companies, `vault` keeps only `upstox_token`, `api` refuses the settings that lead there. Each place checks by itself |
+| `skymoney/keyfile.py` | Keys in `keys.sealed`, AES-256-GCM. The master key comes from systemd (`LoadCredentialEncrypted`, `/etc/skymoney/key.cred`) |
+| `skymoney/gate.py` | One account: setup code, scrypt hash, sessions (7 days idle, 30 days at most), waiting after 5 wrong tries. File `gate.json` |
+| `skymoney/server.py` | `python -m skymoney.server`, on 127.0.0.1:8770 only. Checks the host name, the origin, the session and a word that only its own pages know. `CLOSED` lists the methods it never offers |
+| `ui/door.html`, `ui/door.js` | The sign-in page |
+| `packaging/server_header.sh`, `tools/build_server.py` | The one-file installer `dist/Skymoney-server.sh`: install, connect, status, new-code, uninstall |
+| `tests/test_server.py` | The lock, the encryption, the sign-in and the web checks |
+
+- The screen hides what does not apply through `S.boot.test_only` and `S.boot.web`, and has a phone layout below 760 px.
+- The server uses half of Upstox's request allowance, because the allowance is per user and the laptop may run too. Ollama may take 420 seconds, for larger models.
+- `tests/conftest.py` switches `TEST_ONLY` off for the older tests, so that the whole engine stays tested. Never merge `TEST_ONLY = True` into `main`.
+- Tested on Ubuntu 24.04 (WSL): install, update, crash, new code, uninstall, encryption, a full analysis. Not tested: a real Tailscale network, a TPM chip, a live Upstox token on the server.
 
 ## 4. Prices and data
 
@@ -184,6 +203,7 @@ python -m pytest -q -n 6
 python tools/devserver.py 8765
 python -m PyInstaller packaging/skymoney.spec --noconfirm
 python tools/build_linux.py
+python tools/build_server.py   # branch webserver
 ```
 
 - **Preview:** the dev server uses `.devdata` in the project and cannot use POWER. The real data folder is never used for development.
@@ -199,17 +219,18 @@ python tools/build_linux.py
 - Company accounts are not part of the backtests, because their publishing dates are not known.
 - Analysis on the page after an approval compares the share with its 30 nearest neighbours, so its votes can differ a little from the night's research. The approved numbers do not change.
 - The formula for the day's profit in POWER follows Zerodha's field names; its documentation does not spell out the sum. It has been tested with made-up answers, not against a real account yet.
-- Everything runs on the owner's computer. If it is off, nothing is researched, sent or watched; stop losses at Zerodha still hold.
+- The desktop app runs on the owner's computer. If that is off, nothing is researched, sent or watched; stop losses at Zerodha still hold.
 - The Windows file is not signed, so Windows warns about it.
 
 ## 12. Not built yet
 
-- **Running on a server** (Oracle Cloud), so that the computer may be off. Described in the owner's PROMPT.txt, waiting.
+- **The whole app, real money included, on a rented server** (Oracle Cloud). The TEST-only server edition exists on the `webserver` branch.
 
 ## 13. Change log
 
 | Date | Change |
 |---|---|
+| 1 Jan 2027 | Branch `webserver`: a TEST-only edition for an always-on Ubuntu computer, with sign-in, encrypted Upstox token, one-file installer, Tailscale step and phone layout |
 | 1 Jan 2027 | Closing-price stop with an emergency line for longer small cap TEST trades and Backtest (test 23). Checkboxes for both kinds of stop in the order form, switches under Manage, and size labels in the portfolio. Windows and Linux builds |
 | 1 Jan 2027 | Trailing stop loss for TEST trades, the automation's TEST trades and both backtests (test 21). Holding on after an early target (test 22). Convert to longterm. Windows and Linux builds |
 | 31 Dec 2026 | Intraday buys placed by hand are same-day trades (they were delivery, so they stayed open overnight), **Sell by** in the order form, and same-day trades in shares without a late price are closed too. Nearer same-day targets were tried and taken back (tests 19 and 20) |

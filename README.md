@@ -4,6 +4,8 @@ A personal desktop trading engine for Indian markets. It reads company accounts 
 
 Personal use only. It is a decision aid, not investment advice, and it can lose money.
 
+> **This is the `webserver` branch.** It runs on an Ubuntu computer that is always on, opens in a browser, and trades TEST money only. Start with [docs/SERVER.md](docs/SERVER.md). Everything below about POWER, Zerodha and the AI companies is about the desktop app on `main`.
+
 ## Start
 
 | System | How |
@@ -235,7 +237,7 @@ python tools/build_history.py
 ## Security
 
 - Keys are kept in the system's password store (Windows Credential Manager or the Linux keyring), never in files or logs. On a Linux system without a keyring, they are forgotten when Skymoney closes.
-- No local web server. During Zerodha sign-in only, a listener on this computer accepts one reply and closes.
+- The desktop app has no local web server (the server edition does, see [docs/SERVER.md](docs/SERVER.md)). During Zerodha sign-in only, a listener on this computer accepts one reply and closes.
 - Skymoney's own requests go only to a fixed list of market, news, broker and AI addresses, over HTTPS. An AI address is used only after you save a key for it. Yahoo prices and accounts come through the `yfinance` library, and Ollama is reached on this computer only.
 - Order confirmations work once and expire after 60 seconds.
 - Suggested trades are sealed when they are made. A trade whose saved details were changed afterwards is refused.

@@ -183,3 +183,15 @@ body.full #side section { padding-left: max(16px, (100% - 1100px) / 2); padding-
 .rides { display: flex; width: max-content; align-items: center; gap: 6px; margin-top: 4px; padding: 1px 8px; border: 1px solid var(--blue); border-radius: 999px; color: var(--blue-ink); font-size: 11.5px; font-weight: 600; white-space: nowrap; } .rides::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); }
 .ticks { display: grid; gap: 6px; } .ticks p { margin: 2px 0 0 24px; } .ticks p:empty { display: none; } .tick { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; justify-self: start; }
 .sizes { display: flex; gap: 4px; margin-top: 3px; } .size { padding: 0 6px; border: 1px solid var(--line-2); border-radius: 4px; color: var(--ink-2); font-size: 11px; line-height: 16px; white-space: nowrap; } .size.large { border-color: var(--up); color: var(--up-ink, var(--up)); } .size.mid { border-color: var(--blue); color: var(--blue-ink); } .size.small { border-color: var(--accent); color: var(--accent); } .size.penny { border-color: var(--down); color: var(--down-ink); }
+.tag.only { border-color: var(--accent); color: var(--accent); white-space: nowrap; }
+/* A phone: one column, the sections in a strip that scrolls sideways, and details over the whole screen. */
+@media (max-width: 760px) {
+  body { grid: auto auto auto minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "top" "nav" "alarms" "main"; height: 100dvh; }
+  #top { flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; } #bar, #bar-end { flex: 1 0 100%; gap: 14px; justify-content: flex-start; } #bar .brand, #bar-end .tag { margin-right: auto; } #bar-end .tag { order: -1; } #top .clock, #top .cell.plain:not(.feed), #top .hours { display: none; }
+  #search { order: 3; flex: 1 0 100%; } #search input { max-width: none; font-size: 16px; } .found, .pick-box .found { width: 100%; left: 0; }
+  #nav { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 8px; overflow-x: auto; scrollbar-width: none; } #nav button { width: auto; padding: 8px 10px; white-space: nowrap; } #nav hr { margin: 4px 6px; border-top: 0; border-left: 1px solid var(--line); } #nav .maker { display: none; } #nav button[aria-current=page] { box-shadow: inset 0 -2px 0 var(--accent); }
+  #side, body.full #side { position: fixed; inset: 0; width: auto; z-index: 20; border: 0; } #grip, #wide { display: none; }
+  body.full #main { visibility: visible; }
+  .head { gap: 8px 10px; padding: 10px 12px; } .pad { padding: 12px; } .scroll { overflow: auto; } .block { overflow-x: auto; } .settings .line { grid-template-columns: minmax(0, 1fr); gap: 8px; } .pair, .settings { grid-template-columns: minmax(0, 1fr); }
+  #bell { left: 8px; right: 8px; width: auto; } dialog, dialog.wide { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; } input[type=text], input[type=password], input[type=number], select { font-size: 16px; } .btn { min-height: 38px; }
+}

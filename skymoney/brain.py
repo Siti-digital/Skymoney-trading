@@ -22,7 +22,7 @@ from pathlib import Path
 
 import requests
 
-from . import config, vault
+from . import config, edition, vault
 from .net import NetError, request
 
 log = logging.getLogger("skymoney")
@@ -105,6 +105,8 @@ def ollama() -> dict:
 
 def start_ollama() -> dict:
     """Start Ollama's own server in the background. It keeps running after Skymoney closes."""
+    if edition.TEST_ONLY:  # on a server Ollama is a service of its own, with its own user and models
+        raise BrainError("Start Ollama on the server itself: sudo systemctl start ollama")
     with _starting:
         if not _version():
             path = _ollama_path()
@@ -230,7 +232,7 @@ def _ask_ollama(facts: str) -> tuple[str, str]:
     }
     with _busy:  # one model on a 6 GB card: queue instead of thrashing
         try:
-            r = requests.post(f"{URL}/api/chat", json=body, timeout=(3, 150), proxies={"http": None, "https": None})
+            r = requests.post(f"{URL}/api/chat", json=body, timeout=(3, 420 if edition.TEST_ONLY else 150), proxies={"http": None, "https": None})
         except requests.ConnectionError:
             raise BrainError("Ollama is not running. Start it in Settings, under AI") from None
         except requests.Timeout:

@@ -24,6 +24,8 @@ from urllib3.connection import HTTPSConnection
 from urllib3.connectionpool import HTTPSConnectionPool
 from urllib3.exceptions import ConnectTimeoutError, NameResolutionError, NewConnectionError
 
+from . import edition
+
 ALLOWED_HOSTS = frozenset({
     "niftyindices.com", "www.niftyindices.com",
     "nsearchives.nseindia.com",
@@ -192,7 +194,7 @@ def _keep(host: str, s: requests.Session) -> None:
 
 def _check(url: str) -> str:
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS or parts.port not in (None, 443):
+    if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS or edition.TEST_ONLY and parts.hostname in edition.CLOSED_HOSTS or parts.port not in (None, 443):
         raise NetError(f"Blocked request to {parts.hostname or 'an unknown host'}")
     return parts.hostname
 

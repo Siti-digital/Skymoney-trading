@@ -1,13 +1,16 @@
 """API keys live in the operating system's encrypted store, never in a file.
 
 Windows uses Credential Manager, Linux uses Secret Service (GNOME Keyring or
-KWallet). If neither exists, keys stay in memory for this run only.
+KWallet). A server without a desktop uses an encrypted file (keyfile.py). If none
+of them exists, keys stay in memory for this run only.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+
+from . import edition, keyfile
 
 SERVICE = "Skymoney"
 NAMES = frozenset({"upstox_token", "kite_api_key", "kite_api_secret", "kite_access_token",
@@ -19,8 +22,20 @@ _memory: dict[str, str] = {}
 _lock = threading.Lock()
 
 
+def _known(name: str) -> None:
+    if name not in NAMES:
+        raise KeyError(name)
+
+
+def _shut(name: str) -> bool:
+    """Keys this edition must not hold, not even by reading one that the desktop app saved."""
+    return edition.TEST_ONLY and name not in edition.KEYS
+
+
 def _backend():
     try:
+        if sealed := keyfile.ring():
+            return sealed
         import keyring
         from keyring.backends import fail
         ring = keyring.get_keyring()
@@ -36,8 +51,9 @@ def persistent() -> bool:
 
 
 def put(name: str, value: str) -> None:
-    if name not in NAMES:
-        raise KeyError(name)
+    _known(name)
+    if _shut(name):
+        raise ValueError(f"{edition.WHY}, so it keeps no other key than the Upstox token")
     with _lock:
         _memory[name] = value
         ring = _backend()
@@ -49,8 +65,9 @@ def put(name: str, value: str) -> None:
 
 
 def get(name: str) -> str | None:
-    if name not in NAMES:
-        raise KeyError(name)
+    _known(name)
+    if _shut(name):
+        return None
     with _lock:
         if name in _memory:
             return _memory[name] or None
@@ -67,8 +84,9 @@ def get(name: str) -> str | None:
 
 def drop(name: str) -> bool:
     """Forget a key. False means the password store may still hold it."""
-    if name not in NAMES:
-        raise KeyError(name)
+    _known(name)
+    if _shut(name):
+        return True
     with _lock:
         _memory[name] = ""
         ring = _backend()

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{policy}}">
+<meta name="viewport" content="width=device-width">
+<title>Skymoney</title>
+<style nonce="{{nonce}}">{{style}}
+body { display: grid; grid: auto / auto; place-items: center; overflow: auto; padding: 24px 16px; }
+#door { width: min(360px, 100%); display: grid; gap: 14px; } #door h1 { font-size: 22px; } #door label { display: grid; gap: 5px; color: var(--ink-2); } #door input { padding: 10px 12px; font-size: 16px; color: var(--ink); } #door .btn { padding: 11px; font-size: 14px; justify-content: center; } #said { min-height: 20px; }
+</style>
+</head>
+<body>
+<form id="door" data-new="{{new}}">
+<h1>Skymoney</h1>
+<p class="dim" id="about"></p>
+<label id="code-row" hidden>Setup code<input id="code" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
+<label>Username<input id="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+<label>Password<input id="password" type="password" required></label>
+<label id="again-row" hidden>Password again<input id="again" type="password" autocomplete="new-password"></label>
+<button class="btn main" id="go"></button>
+<p class="down" id="said" role="alert"></p>
+<p class="faint">TEST money only. This Skymoney cannot place real orders.</p>
+</form>
+<script nonce="{{nonce}}">{{script}}</script>
+</body>
+</html>

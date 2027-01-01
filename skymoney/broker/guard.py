@@ -19,7 +19,7 @@ import secrets
 import threading
 import time
 
-from .. import clock, config, db
+from .. import clock, config, db, edition
 from ..analysis.plan import tick
 from ..money import rupees
 from . import kite
@@ -66,6 +66,8 @@ def set_power(on: bool, phrase: str = "") -> None:
     """The app always starts in TEST. Turning POWER on takes a typed word."""
     global _power, _halted, turn
     if on:
+        if edition.TEST_ONLY:
+            raise GuardError(edition.WHY)
         if phrase != "POWER":
             raise GuardError("Type POWER to switch on real trading")
         if not kite.connected():

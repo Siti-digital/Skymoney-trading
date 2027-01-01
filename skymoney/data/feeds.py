@@ -18,7 +18,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 
-from .. import clock, config, db, vault
+from .. import clock, config, db, edition, vault
 from ..net import NetError, get
 from . import stream
 
@@ -113,9 +113,10 @@ class UpstoxFeed:
     _calls: deque = deque(maxlen=2000)  # when each recent request was made
 
     def room(self) -> int:
-        """Requests left out of the 2,000 Upstox allows in any 30 minutes."""
+        """Requests left out of the 2,000 Upstox allows a user in any 30 minutes. The server takes
+        half of them, because the desktop app may run with the same account at the same time."""
         since = time.time() - 1800
-        return 2000 - sum(1 for t in list(self._calls) if t > since)
+        return (1000 if edition.TEST_ONLY else 2000) - sum(1 for t in list(self._calls) if t > since)
 
     def ready(self) -> str:
         token = vault.get("upstox_token")

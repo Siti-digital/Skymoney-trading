@@ -12,8 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def sandbox(tmp_path, monkeypatch):
     """Every test gets an empty account and no way to reach the internet."""
     monkeypatch.setenv("SKYMONEY_HOME", str(tmp_path))
-    from skymoney import config, db, net, vault
+    from skymoney import config, db, edition, net, vault
     from skymoney.data import universe
+    # Most tests are about the whole engine, real orders included. tests/test_server.py switches the lock back on.
+    monkeypatch.setattr(edition, "TEST_ONLY", False)
     config._cache = None
     universe._looking[:] = [-1e9, None]
     db.close()

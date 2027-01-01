@@ -14,7 +14,7 @@ from collections import deque
 from datetime import datetime
 from urllib.parse import quote as urlquote
 
-from . import __version__, bot, brain, clock, config, db, desktop, holding, momentum, movers, reviews, scanner, scorecard, today, vault
+from . import __version__, bot, brain, clock, config, db, desktop, edition, holding, momentum, movers, reviews, scanner, scorecard, today, vault
 from .analysis import plan, ranges
 from .analysis.strategies import LIBRARY
 from .automation import accounts, execution, market_days, proposals, research, runner, store
@@ -139,8 +139,9 @@ class Api:
     """pywebview exposes the public methods to our own page. Names starting with
     an underscore stay private."""
 
-    def __init__(self, allow_power: bool = True):
-        self._allow_power = allow_power
+    def __init__(self, allow_power: bool = True, web: bool = False):
+        self._allow_power = allow_power and not edition.TEST_ONLY
+        self._web = web  # opened in a browser on another computer
         self._notices: deque = deque(maxlen=50)
         self._notice_id = 0
         self._directory: dict[str, dict] = {}
@@ -401,7 +402,7 @@ class Api:
                 "strategies": [{"key": s.key, "label": s.label, "family": s.family, "idea": s.idea} for s in LIBRARY],
                 "styles": {k: s.label for k, s in plan.STYLES.items()}, "periods": {k: {"label": s.label, "days": s.days} for k, s in plan.PERIODS.items()},
                 "family": {k: list(v) for k, v in plan.FAMILY.items()}, "ranges": {k: {"label": r.label, "next": r.next, "candle": r.candle} for k, r in ranges.RANGES.items()}, "range_of": ranges.OF, "moods": ranges.MOODS, "spans": {k: v[1] > 0 for k, v in chart.SPANS.items()},
-                "short_note": SHORT_NOTE, "gauge_note": GAUGE_NOTE, "short_test": SHORT_TEST, "short_range_note": SHORT_RANGE_NOTE, "ai": {k: {"label": c["label"], "maker": c["maker"]} for k, c in brain.CLOUD.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "backtest_years": [FIRST_YEAR, clock.now().year]}
+                "short_note": SHORT_NOTE, "gauge_note": GAUGE_NOTE, "short_test": SHORT_TEST, "short_range_note": SHORT_RANGE_NOTE, "ai": {k: {"label": c["label"], "maker": c["maker"]} for k, c in brain.CLOUD.items()}, "rates": costs.RATES_AS_OF, "power_allowed": self._allow_power, "test_only": edition.TEST_ONLY, "web": self._web, "backtest_years": [FIRST_YEAR, clock.now().year]}
 
     @call
     def state(self, since=0):
@@ -1005,6 +1006,8 @@ class Api:
             return
         if mode not in proposals.MODES:
             raise ValueError("Choose TEST, POWER or both")
+        if edition.TEST_ONLY and mode != "test":
+            raise ValueError(edition.WHY)
         config.update({"auto_on": True, "auto_mode": mode})
         store.note("automation on", mode=mode)
 
@@ -1101,6 +1104,8 @@ class Api:
     def save_settings(self, changes):
         if not isinstance(changes, dict) or len(changes) > 40:
             raise ValueError("Nothing to save")
+        if edition.TEST_ONLY and (changes.get("feed") == "kite" or changes.get("ai_provider", "ollama") != "ollama" or changes.get("auto_mode", "test") != "test"):
+            raise ValueError(edition.WHY)
         if changes.get("feed") in feeds.FEEDS and changes["feed"] != config.get("feed"):
             problem = feeds.FEEDS[changes["feed"]].ready()
             if problem:
@@ -1130,6 +1135,8 @@ class Api:
     @call
     def save_key(self, name, value):
         value = str(value).strip()
+        if edition.TEST_ONLY and name not in edition.KEYS:
+            raise ValueError(f"{edition.WHY}, so it keeps no other key than the Upstox token")
         if name not in KEY_SHAPES or not KEY_SHAPES[name].match(value):
             raise ValueError("That does not look right. Copy the whole value again")
         if name == "upstox_token":
@@ -1187,6 +1194,8 @@ class Api:
 
     @call
     def kite_login(self, plan):
+        if edition.TEST_ONLY:
+            raise ValueError(edition.WHY)
         if plan not in kite.PLANS:
             raise ValueError("Unknown Zerodha app")
         webbrowser.open(login.begin(config.get("kite_callback_port"), plan))
@@ -1219,4 +1228,6 @@ class Api:
             url = f"https://www.screener.in/company/{s}/" if kind == "screener" else f"https://www.nseindia.com/get-quotes/equity?symbol={s}"
         else:
             raise ValueError("Unknown link")
+        if self._web:  # the browser to open it in is the one on the other computer
+            return url
         webbrowser.open(url)

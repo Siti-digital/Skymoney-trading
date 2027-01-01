@@ -17,7 +17,7 @@ import io
 import json
 from urllib.parse import quote as urlquote
 
-from .. import clock, config, db, vault
+from .. import clock, config, db, edition, vault
 from ..net import NetError, request
 
 API = "https://api.kite.trade"
@@ -49,6 +49,8 @@ class KiteError(Exception):
 
 
 def _call(method: str, path: str, *, params=None, data=None, auth=True, plan: str | None = None):
+    if edition.TEST_ONLY:
+        raise KiteError(edition.WHY)
     headers = {"X-Kite-Version": "3"}
     plan = plan or config.get("kite_plan")  # settled once, so a call never mixes two apps
     if auth:
